@@ -411,6 +411,39 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
         return JsonResponse({'ok': True, 'cotizaciones': self._cotizaciones(vehiculo)})
 
 
+class ComparativoValorBotView(StrictPermissionMixin, View):
+    """Corrige el valor que trajo el bot (p. ej. un descuento que la aseguradora anunció después de cotizar). La fila
+    sigue siendo del bot, con su plan y su PDF; el valor del bot no se borra (queda de referencia en `Cotizacion.ajustes`
+    y en el historial). Escribir de nuevo el valor del bot quita la corrección."""
+    permission_required = 'policies.add_valor_externo'
+
+    def post(self, request, pk, cotizacion_id):
+        vehiculo = get_object_or_404(Vehiculo, pk=pk)
+        cotizacion = Cotizacion.objects.filter(pk=cotizacion_id, vehiculo=vehiculo, estado_bot='completado').first()
+        clave = request.POST.get('clave', '')
+        fila = next((f for f in construir(vehiculo)['filas']
+                     if f.get('cotizacion_id') == cotizacion_id and f['origen'] == 'bot' and f.get('clave', '') == clave), None)
+        if cotizacion is None or fila is None:
+            return JsonResponse({'error': 'Ese valor del bot ya no está en el comparativo: recargue la página.'}, status=404)
+        valor = _leer_valor(request.POST.get('valor'))
+        if valor is None:
+            return JsonResponse({'error': 'El valor debe ser un número mayor que cero.'}, status=400)
+        if valor == fila['valor']:
+            return JsonResponse({'ok': True})
+        del_bot = fila.get('valor_bot') or fila['valor']
+        ajustes = dict(cotizacion.ajustes or {})
+        if valor == del_bot:
+            ajustes.pop(clave, None)  # vuelve al valor del bot
+        else:
+            ajustes[clave] = int(valor)
+        cotizacion.ajustes = ajustes
+        cotizacion.save(update_fields=['ajustes'])
+        registrar_evento(vehiculo, 'valor', f'{fila["aseguradora"]}: {fila["valor_fmt"]}', f'{fila["aseguradora"]}: {dinero(valor)}',
+                         ('Vuelve al valor que trajo el bot' if valor == del_bot else
+                          f'Valor del bot corregido en el comparativo (el bot trajo {dinero(del_bot)})'), request.user)
+        return JsonResponse({'ok': True})
+
+
 class ComparativoValorManualView(StrictPermissionMixin, View):
     """Corrige o elimina el valor manual (aseguradora sin bot) que muestra el comparativo.
 

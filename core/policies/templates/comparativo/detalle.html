@@ -162,6 +162,7 @@
                             <td class="cmp-plan">{{ f.etiqueta }}</td>
                             <td class="text-end">
                                 <span class="cmp-rank-valor">{{ f.valor_fmt }}</span>
+                                {% if f.valor_bot_fmt %}<small class="d-block text-muted" title="Valor corregido por un asesor (ver el historial del vehículo)"><i class="fa-solid fa-pen"></i> ajustado · el bot trajo {{ f.valor_bot_fmt }}</small>{% endif %}
                                 <span class="cmp-barra"><span style="width: {{ f.barra }}%"></span></span>
                             </td>
                             <td class="text-end">{% if f.posicion == 1 %}<span class="cmp-ok">—</span>{% else %}+{{ f.diferencia_fmt }}{% endif %}</td>
@@ -177,7 +178,10 @@
                                                 data-aseguradora="{{ f.aseguradora }}" data-valor="{{ f.valor|floatformat:0 }}" data-bs-toggle="tooltip" title="Corregir el valor de {{ f.aseguradora }}"><i class="fa-solid fa-pen"></i></button>
                                         <button type="button" class="btn btn-sm btn-outline-danger rounded-pill cmp-valor-eliminar" data-id="{{ f.valor_externo_id }}" data-campo="{{ f.campo }}"{% if f.plan_2 and f.campo == 'valor' and f.valor_2 %} data-aviso="También se quita el valor {{ f.plan_2 }} (van en el mismo registro)."{% endif %}
                                                 data-aseguradora="{{ f.aseguradora }}" data-valor="{{ f.valor_fmt }}" data-bs-toggle="tooltip" title="Eliminar el valor de {{ f.aseguradora }}"><i class="fa-solid fa-trash"></i></button>
-                                    {% else %}<span class="text-muted" title="Los valores del bot no se editan">—</span>
+                                    {% else %}
+                                        {# Valor del bot: solo se corrige (descuento anunciado después de cotizar); sigue siendo del bot, con su PDF #}
+                                        <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill cmp-valor-editar" data-tipo="bot" data-id="{{ f.cotizacion_id }}" data-clave="{{ f.clave }}"
+                                                data-aseguradora="{{ f.aseguradora }}" data-valor="{{ f.valor|floatformat:0 }}" data-bot="{{ f.valor_bot_fmt }}" data-bs-toggle="tooltip" title="Corregir el valor de {{ f.aseguradora }} (p. ej. un descuento posterior)"><i class="fa-solid fa-pen"></i></button>
                                     {% endif %}
                                 </td>
                             {% endif %}
@@ -282,10 +286,10 @@
             correoCotizacion.abrir({soloDiferencias: $('#cmpSoloDiferencias').is(':checked')});
         });
         // Valores manuales: corregir o eliminar (quedan en el historial del vehículo).
-        var urlValor = '{% url "vehiculo_comparativo_valor_manual" vehiculo.pk 0 %}';
-        function accionValor(id, datos) {
+        var urlValor = '{% url "vehiculo_comparativo_valor_manual" vehiculo.pk 0 %}', urlValorBot = '{% url "vehiculo_comparativo_valor_bot" vehiculo.pk 0 %}';
+        function accionValor(id, datos, base) {
             $.LoadingOverlay('show');
-            $.ajax({url: urlValor.replace(/\/0\/$/, '/' + id + '/'), type: 'POST', headers: {'X-CSRFToken': csrftoken}, data: datos, dataType: 'json'})
+            $.ajax({url: (base || urlValor).replace(/\/0\/$/, '/' + id + '/'), type: 'POST', headers: {'X-CSRFToken': csrftoken}, data: datos, dataType: 'json'})
                 .done(function (r) { if (r.error) { message_error(r.error); return; } location.reload(); })
                 .fail(function (xhr) { $.LoadingOverlay('hide'); message_error((xhr.responseJSON && xhr.responseJSON.error) || 'No se pudo guardar el cambio.'); });
         }
@@ -297,10 +301,17 @@
             Swal.fire({
                 title: 'Corregir valor de ' + $b.data('aseguradora'), input: 'text', inputValue: miles($b.data('valor')),
                 inputAttributes: {inputmode: 'numeric', autocomplete: 'off'}, inputLabel: 'Valor final (prima total)',
+                // Valor del bot: aclara que sigue siendo del bot (con su PDF) y cómo volver al que trajo.
+                html: $b.data('tipo') === 'bot' ? '<small class="text-muted">Para un descuento que la aseguradora anunció después de cotizar. ' +
+                    'Sigue siendo el valor del bot, con su PDF.' + ($b.data('bot') ? ' Para volver al del bot escriba ' + $b.data('bot') + '.' : '') + '</small>' : undefined,
                 showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar',
                 didOpen: function () { $(Swal.getInput()).on('input', function () { this.value = miles(this.value); }); },
                 inputValidator: function (v) { return parseInt(String(v).replace(/\D/g, ''), 10) > 0 ? null : 'Escriba un valor mayor que cero'; }
-            }).then(function (r) { if (r.isConfirmed) { accionValor($b.data('id'), {action: 'editar', valor: r.value, campo: $b.data('campo') || 'valor'}); } });
+            }).then(function (r) {
+                if (!r.isConfirmed) { return; }
+                if ($b.data('tipo') === 'bot') { accionValor($b.data('id'), {valor: r.value, clave: $b.data('clave') || ''}, urlValorBot); }
+                else { accionValor($b.data('id'), {action: 'editar', valor: r.value, campo: $b.data('campo') || 'valor'}); }
+            });
         });
         $('.cmp-valor-eliminar').on('click', function () {
             var $b = $(this);

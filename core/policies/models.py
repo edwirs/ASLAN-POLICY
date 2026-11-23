@@ -391,6 +391,9 @@ class Cotizacion(models.Model):
     descuentos = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, verbose_name='Descuentos')
     porcentaje_descuento = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, verbose_name='% de descuento que ofrece la aseguradora')
     fecha_descuento = models.DateField(null=True, blank=True, verbose_name='Fecha de descuento')
+    # Valores del bot corregidos por el asesor en el comparativo (p. ej. un descuento que la aseguradora anunció después
+    # de cotizar): {'': valor que cuenta, 'plan normalizado': valor de ese plan}. Lo que trajo el bot no se toca.
+    ajustes = models.JSONField(default=dict, blank=True, verbose_name='Valores ajustados por el asesor')
 
     medio_pago = models.CharField(max_length=20, choices=MEDIO_PAGO, default=MEDIO_PAGO[0][0], verbose_name='Medio de pago')
     fecha_pago = models.DateField(null=True, blank=True, verbose_name='Fecha de pago')

@@ -151,6 +151,10 @@ def construir(vehiculo):
         valor = planes.get(normalizar_texto(comparado)) if comparado else None
         if not valor:  # el plan que cuenta no está entre los guardados: el de prima_total (o el destacado)
             valor = c.prima_total or planes.get(normalizar_texto(etiqueta), 0)
+        ajustes = c.ajustes or {}
+        valor_bot = valor
+        if ajustes.get(''):  # corregido por el asesor (descuento posterior): cuenta ese, el del bot queda de referencia
+            valor = Decimal(str(ajustes['']))
         if c.aseguradora_id in activas and valor and valor > 0:
             candidatas[c.aseguradora_id] = {
                 'aseguradora': nombre,
@@ -162,6 +166,9 @@ def construir(vehiculo):
                 'origen': 'bot',
                 'fecha': c.ejecutado_en or c.created_at,
                 'planes_bot': planes,
+                'ajustes': ajustes,
+                'clave': '',  # qué valor de la cotización muestra la fila ('' = el que cuenta; si no, el plan)
+                'valor_bot': valor_bot if ajustes.get('') else None,
             }
 
     for v in ValorExterno.objects.filter(vehiculo=vehiculo).select_related('aseguradora').order_by('id'):
@@ -194,6 +201,7 @@ def construir(vehiculo):
         fila['diferencia_pct'] = (fila['diferencia'] * 100 / minimo) if minimo else Decimal('0')
         fila['valor_fmt'] = dinero(fila['valor'])
         fila['diferencia_fmt'] = dinero(fila['diferencia'])
+        fila['valor_bot_fmt'] = dinero(fila['valor_bot']) if fila.get('valor_bot') else ''
         fila['barra'] = int(fila['valor'] * 100 / maximo) if maximo else 0  # ancho relativo para la barra del ranking
 
     # Aseguradoras con bot que no aportan valor: se explica por qué (su última cotización).
@@ -270,9 +278,12 @@ def _separar_planes(filas):
                 continue
             yield {**fila, 'aseguradora': f'{nombre} {planes[0]}', 'plan': planes[0], 'etiqueta': planes[0]}
             for plan in planes[1:]:
-                valor = fila.get('planes_bot', {}).get(normalizar_texto(plan))
+                clave = normalizar_texto(plan)
+                valor = fila.get('planes_bot', {}).get(clave)
                 if valor:
-                    yield {**fila, 'aseguradora': f'{nombre} {plan}', 'plan': plan, 'etiqueta': plan, 'valor': valor}
+                    ajustado = (fila.get('ajustes') or {}).get(clave)
+                    yield {**fila, 'aseguradora': f'{nombre} {plan}', 'plan': plan, 'etiqueta': plan, 'clave': clave,
+                           'valor': Decimal(str(ajustado)) if ajustado else valor, 'valor_bot': valor if ajustado else None}
             continue
         planes = PLANES_A_MANO.get(nombre)
         if not planes:
