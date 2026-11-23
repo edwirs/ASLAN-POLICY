@@ -238,9 +238,15 @@ def construir(vehiculo):
     sin_condiciones = sorted((s for s in sin_valor if s['motivo'] == SIN_CONDICIONES), key=lambda s: s['aseguradora'])
     # Si el asesor registró a mano el valor de renovación de esa aseguradora, sale en el ranking y sigue siendo la actual.
     renovada = next((f['aseguradora_nombre'] for f in filas if f['origen'] == 'manual' and avisa_actual(ultimas.get(f['aseguradora_nombre']))), None)
-    actual = (next((s['aseguradora'] for s in sin_valor if s['actual']), None) or renovada
-              or (poliza.aseguradora.name if poliza else None))
-    return {'filas': filas, 'sin_valor': sin_valor, 'actual': actual, 'sin_condiciones': sin_condiciones,
+    avisada = next((s['aseguradora'] for s in sin_valor if s['actual']), None) or renovada
+    actual = avisada or (poliza.aseguradora.name if poliza else None)
+    # La que indicó el asesor manda si es más reciente que lo que dijo el portal (su aviso) o la póliza registrada.
+    actual_manual = False
+    if vehiculo.aseguradora_actual_id and vehiculo.aseguradora_actual_en:
+        desde = ultimas[avisada].created_at if avisada in ultimas else (poliza.created_at if poliza and actual else None)
+        if desde is None or vehiculo.aseguradora_actual_en >= desde:
+            actual, actual_manual = vehiculo.aseguradora_actual.name, True
+    return {'filas': filas, 'sin_valor': sin_valor, 'actual': actual, 'actual_manual': actual_manual, 'sin_condiciones': sin_condiciones,
             'sin_condiciones_ids': {f['aseguradora_id'] for f in marcadas}}
 
 

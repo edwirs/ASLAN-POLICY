@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="{% static 'comparativo/css/comparativo.css' %}?v=11">
     <script src="{% static 'comparativo/js/modales.js' %}?v=9"></script>
     <link rel="stylesheet" href="{% static 'plantilla_correo/css/plantilla.css' %}?v=4">
-    <script src="{% static 'comparativo/js/correo.js' %}?v=9"></script>
+    <script src="{% static 'comparativo/js/correo.js' %}?v=10"></script>
 {% endblock %}
 
 {% block breadcrumb_item %}
@@ -34,7 +34,7 @@
                 <div class="mt-1"><span class="cmp-chip cmp-chip-ok"><i class="fa-solid fa-file-shield"></i> Póliza vigente: {{ poliza_vigente.aseguradora }} hasta {{ poliza_vigente.fecha_renovacion|date:"d/m/Y" }}</span></div>
             {% else %}
                 {% if aseguradora_actual %}
-                    <div class="mt-1"><span class="cmp-chip cmp-chip-actual" title="Lo avisó el portal de la aseguradora al cotizar"><i class="fa-solid fa-shield-halved"></i> Actualmente asegurado con {{ aseguradora_actual }}</span></div>
+                    <div class="mt-1"><span class="cmp-chip cmp-chip-actual" title="{% if aseguradora_actual_manual %}La indicó un asesor al armar el correo{% else %}Lo avisó el portal de la aseguradora al cotizar{% endif %}"><i class="fa-solid fa-shield-halved"></i> Actualmente asegurado con {{ aseguradora_actual }}</span></div>
                 {% endif %}
                 {% if poliza_vigente %}
                     {# El portal avisó DESPUÉS que el vehículo está con otra aseguradora: la póliza registrada ya no sería la actual #}

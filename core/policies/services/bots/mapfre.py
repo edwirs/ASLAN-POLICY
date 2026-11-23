@@ -618,43 +618,48 @@ class MapfreBot(RegistroErrorMixin):
                  for f in filas if f['numero']]
         return ('Cotizaciones en Mapfre: ' + '; '.join(notas) + '.') if notas else None
 
-    # Busca, en la fila del producto destacado de la tabla de resultados, el botón con ícono de PDF (más a la derecha).
-    # Lo marca con data-aslan-pdf para pulsarlo con Playwright. Nunca toma «Emitir» ni «Recotizar».
-    # El PDF de la cotización está en la columna «Carátula» de la tabla de resultados (ícono rojo de PDF), en la fila del
-    # producto que cuenta (el de la credencial: Super Trebol). Se ubica la columna por su título, como lo haría una persona; si no
-    # aparece, se busca un ícono de PDF en la fila. Nunca se toca «Emitir» ni «SimuCrediMapfre».
+    # El PDF de la cotización: el enlace «Generar carátula de la cotización» (ícono rojo de PDF, columna «Carátula») de la
+    # fila del producto que cuenta (el de la credencial: Super Trebol). Lo marca con data-aslan-pdf para pulsarlo con
+    # Playwright. Solo elementos VISIBLES: visto con PBV128 y otros 4 (2026-11-23) que la fila trae elementos ocultos y el
+    # bot marcaba uno de ellos, que nunca se pudo pulsar. Nunca se toca «Emitir», «Recotizar» ni «SimuCrediMapfre».
     BOTON_PDF_JS = """(producto) => {
         const norm = t => (t || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        const tabla = [...document.querySelectorAll('table')].find(t => /vlr\\.?\\s*prima/.test(norm(t.innerText)));
-        if (!tabla) return {estado: 'sin_tabla'};
-        const filas = [...tabla.querySelectorAll('tr')];
-        const esTitulo = c => norm(c.innerText) === 'caratula';
-        const cabecera = filas.find(tr => [...tr.children].some(esTitulo));
-        const datos = filas.filter(tr => tr !== cabecera && tr.querySelectorAll('td').length > 1);
-        // Primero la celda de producto exacta («Super Trebol /» = super trebol, no «Super Trebol 117»); si no, la que lo contenga.
-        const exacta = tr => [...tr.children].some(c => norm(c.innerText).replace(/\\s*\\/\\s*$/, '') === producto);
-        const fila = datos.find(exacta) || datos.find(tr => norm(tr.innerText).includes(producto)) || datos[0];
-        if (!fila) return {estado: 'sin_filas'};
+        const visible = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+            return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
         const prohibido = e => /emitir|recotizar|simucredi/i.test((e.innerText || '') + ' ' + (e.title || '') + ' ' + (e.getAttribute('onclick') || ''));
         const clicable = e => e.closest('a, button, [onclick], input[type=image]') || e;
-        let boton = null, como = '';
-        if (cabecera) {
-            const indice = [...cabecera.children].findIndex(esTitulo);
-            const celda = fila.children[indice];
-            const el = celda && celda.querySelector('a, button, input[type=image], [onclick], img, svg, i, span');
-            if (el && !prohibido(clicable(el))) { boton = clicable(el); como = 'columna Carátula'; }
+        const atributos = e => [e.className && e.className.baseVal === undefined ? e.className : '', e.id, e.title, e.getAttribute('alt'),
+            e.getAttribute('src'), e.getAttribute('href'), e.getAttribute('onclick'), e.getAttribute('aria-label')].join(' ');
+        // Celda de producto exacta («Super Trebol /» = super trebol, no «Super Trebol 117»); si no, la fila que lo contenga.
+        const exacta = tr => [...tr.children].some(c => norm(c.innerText).replace(/\\s*\\/\\s*$/, '') === producto);
+        const contiene = tr => norm(tr.innerText).includes(producto);
+        const elegir = (lista, como) => {
+            const filas = lista.map(e => ({e: e, tr: e.closest('tr')}));
+            const f = filas.find(x => x.tr && exacta(x.tr)) || filas.find(x => x.tr && contiene(x.tr)) || filas[0];
+            return f ? {boton: f.e, como: como} : null;
+        };
+        // 1) Los enlaces visibles de «carátula» (título, texto u onclick): uno por cada producto cotizado.
+        const caratulas = [...document.querySelectorAll('a, button, input[type=image], [onclick]')]
+            .filter(e => /caratula/.test(norm(e.title + ' ' + (e.getAttribute('alt') || '') + ' ' + ((e.innerText || '').length < 40 ? e.innerText : '')))
+                && visible(e) && !prohibido(e));
+        let elegido = elegir(caratulas, 'enlace «Generar carátula»');
+        // 2) Si no, un ícono visible de PDF dentro de la tabla de resultados.
+        const tabla = [...document.querySelectorAll('table')].reverse().find(t => /vlr\\.?\\s*prima/.test(norm(t.innerText)));
+        if (!elegido && tabla) {
+            const iconos = [...tabla.querySelectorAll('a, button, img, i, span, input[type=image], [onclick]')]
+                .filter(e => /pdf|caratula/i.test(atributos(e) + ' ' + (e.innerText || '')) && visible(e))
+                .map(clicable).filter(e => !prohibido(e));
+            elegido = elegir([...new Set(iconos)], 'ícono de PDF en la tabla');
         }
-        if (!boton) {
-            const atributos = e => [e.className && e.className.baseVal === undefined ? e.className : '', e.id, e.title, e.getAttribute('alt'),
-                e.getAttribute('src'), e.getAttribute('href'), e.getAttribute('onclick'), e.getAttribute('aria-label')].join(' ');
-            const candidatos = [...fila.querySelectorAll('a, button, img, i, span, input[type=image], [onclick]')]
-                .filter(e => /pdf|caratula/i.test(atributos(e) + ' ' + (e.innerText || '')) && !prohibido(e));
-            if (candidatos.length) { boton = clicable(candidatos[0]); como = 'ícono de PDF en la fila'; }
+        if (!elegido) {
+            if (!tabla) return {estado: 'sin_tabla'};
+            const fila = [...tabla.querySelectorAll('tr')].find(tr => tr.querySelectorAll('td').length > 1 && contiene(tr));
+            return {estado: 'sin_boton', html: (fila || tabla).outerHTML.slice(0, 6000)};
         }
-        if (!boton) return {estado: 'sin_boton', html: fila.outerHTML.slice(0, 6000)};
         document.querySelectorAll('[data-aslan-pdf]').forEach(e => e.removeAttribute('data-aslan-pdf'));
-        boton.setAttribute('data-aslan-pdf', '1');
-        return {estado: 'ok', como: como};
+        elegido.boton.setAttribute('data-aslan-pdf', '1');
+        const tr = elegido.boton.closest('tr');
+        return {estado: 'ok', como: elegido.como, fila: tr ? norm(tr.innerText).slice(0, 80) : ''};
     }"""
 
     def _descargar_cotizacion(self, page):
@@ -672,9 +677,13 @@ class MapfreBot(RegistroErrorMixin):
             if resultado.get('estado') != 'ok':
                 self._guardar_fila_sin_pdf(resultado)
                 return
-            logger.info('Mapfre: PDF de la cotización #%s por la %s.', self.cotizacion.pk, resultado.get('como'))
+            logger.info('Mapfre: PDF de la cotización #%s por el %s (fila: %s).', self.cotizacion.pk, resultado.get('como'),
+                        resultado.get('fila'))
             boton = marco.locator('[data-aslan-pdf="1"]').first
-            boton.scroll_into_view_if_needed(timeout=10000)
+            try:
+                boton.scroll_into_view_if_needed(timeout=5000)
+            except PlaywrightTimeoutError:
+                pass  # se pulsa igual: si no recibe el clic normal, va directo al elemento (pulsar)
         except Exception:
             logger.warning('Mapfre: no se encontró el botón del PDF (cotización #%s).', self.cotizacion.pk, exc_info=True)
             return

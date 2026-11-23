@@ -247,6 +247,12 @@ class Vehiculo(models.Model):
     # póliza, la fecha se toma sola: el día siguiente al fin de la vigencia (services/comparativo.inicio_vigencia).
     inicio_vigencia = models.DateField(null=True, blank=True, verbose_name='Fecha inicio de vigencia de la póliza')
 
+    # Aseguradora actual indicada por el asesor (al armar el correo): habilita adjuntar el PDF de su renovación. Manda
+    # sobre el aviso de un portal o una póliza registrada solo si es más reciente (services/comparativo.construir).
+    aseguradora_actual = models.ForeignKey(Aseguradora, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+                                           verbose_name='Aseguradora actual (indicada por el asesor)')
+    aseguradora_actual_en = models.DateTimeField(null=True, blank=True, verbose_name='Aseguradora actual indicada el')
+
     # Seguimiento: vendido, siniestrado… Distinto de «activo» = no se puede cotizar hasta que alguien lo actualice.
     estado = models.CharField(max_length=15, choices=ESTADO_VEHICULO, default='activo', verbose_name='Estado del vehículo')
     estado_fecha = models.DateField(null=True, blank=True, verbose_name='Fecha del estado')

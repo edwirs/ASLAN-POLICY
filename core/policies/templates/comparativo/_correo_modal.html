@@ -14,6 +14,9 @@
                     <div class="pc-campo"><label for="pcPara">Para</label><input type="text" id="pcPara" autocomplete="off" placeholder="correo@cliente.com"></div>
                     <div class="pc-campo"><label for="pcCc">CC</label><input type="text" id="pcCc" autocomplete="off"></div>
                     <div class="pc-campo"><label for="pcAsunto">Asunto</label><input type="text" id="pcAsunto" autocomplete="off"></div>
+                    {# Aseguradora actual del vehículo: con ella se puede adjuntar el PDF de su renovación (abajo, en «Pólizas») #}
+                    <div class="pc-campo"><label for="pcActual">Aseguradora actual</label>
+                        <div class="pc-campo-valor"><select id="pcActual"></select> <small class="text-muted d-block" id="pcActualNota"></small></div></div>
                 </div>
                 <div class="d-flex flex-wrap align-items-center gap-2 mb-2" id="pcFilaAdjunto">
                     <a href="#" target="_blank" rel="noopener" class="pc-adjunto" id="pcAdjunto" title="Ver el PDF que se adjunta"><i class="fa-solid fa-file-pdf"></i> <span></span></a>

@@ -53,6 +53,7 @@ class ComparativoView(StrictPermissionMixin, TemplateView):
             # Las sin condiciones van en la tabla; aquí quedan las demás (cotizando, aseguradora actual, sin cotizar…).
             'sin_valor_otros': [s for s in resultado['sin_valor'] if s not in resultado['sin_condiciones']],
             'aseguradora_actual': resultado['actual'],
+            'aseguradora_actual_manual': resultado.get('actual_manual', False),
             'mas_barata': filas[0] if filas else None,
             'puede_registrar_valores': self.request.user.has_perm('policies.add_valor_externo'),
             # (aseguradora, tiene bot, planes «Elite|Integral» si se registran dos valores: Seguros del Estado y AXA)
@@ -255,6 +256,29 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
         return [{k: v for k, v in c.items() if k != 'documento'}
                 for c in correo.cotizaciones_a_adjuntar(resultado['filas'], vehiculo.placa, resultado['actual'])]
 
+    @staticmethod
+    def _actual(nombre, manual):
+        aseguradoras = list(Aseguradora.objects.filter(is_active=True).order_by('name').values('id', 'name'))
+        return {'nombre': nombre or '', 'manual': bool(manual),
+                'id': next((a['id'] for a in aseguradoras if a['name'] == nombre), None),
+                'aseguradoras': [{'id': a['id'], 'nombre': a['name']} for a in aseguradoras]}
+
+    def _guardar_actual(self, request, vehiculo):
+        """El asesor indica la aseguradora actual (o la quita: vuelve a valer lo que digan los portales y las pólizas)."""
+        valor = request.POST.get('aseguradora_id') or ''
+        aseguradora = None
+        if valor:
+            aseguradora = Aseguradora.objects.filter(pk=valor, is_active=True).first() if valor.isdigit() else None
+            if aseguradora is None:
+                return JsonResponse({'error': 'Esa aseguradora no existe o no está activa.'}, status=400)
+        vehiculo.aseguradora_actual = aseguradora
+        vehiculo.aseguradora_actual_en = timezone.now() if aseguradora else None
+        vehiculo.save(update_fields=['aseguradora_actual', 'aseguradora_actual_en'])
+        resultado = construir(vehiculo)
+        cotizaciones = correo.cotizaciones_a_adjuntar(resultado['filas'], vehiculo.placa, resultado['actual'])
+        return JsonResponse({'ok': True, 'cotizaciones': [{k: v for k, v in c.items() if k != 'documento'} for c in cotizaciones],
+                             'actual': self._actual(resultado['actual'], resultado.get('actual_manual'))})
+
     def get(self, request, pk):
         if request.GET.get('cotizacion_pdf') or request.GET.get('portal_pdf'):
             # Ver el PDF (subido o del portal): se sirve por aquí (con permiso), nunca por un enlace público de /media.
@@ -292,6 +316,8 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
             'max_envios': correo.MAX_ENVIOS_POR_COTIZACION,
             'adjunto': armado['adjunto'],
             'cotizaciones': [{k: v for k, v in c.items() if k != 'documento'} for c in armado['cotizaciones']],
+            # Selector «Aseguradora actual del vehículo»: habilita adjuntar el PDF de su renovación.
+            'actual': self._actual(armado['actual'], armado['actual_manual']),
             'pdf_url': reverse('vehiculo_comparativo_pdf', args=[vehiculo.pk]) + solo,
             'puede_enviar': bool(plantilla.cuenta and plantilla.cuenta.is_active and plantilla.cuenta.clave),
             'enviados': enviados,
@@ -317,6 +343,8 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
         accion = request.POST.get('action')
         if accion in ('subir_cotizacion', 'quitar_cotizacion'):
             return self._cotizacion_manual(request, vehiculo, accion)
+        if accion == 'aseguradora_actual':
+            return self._guardar_actual(request, vehiculo)
         if accion == 'cancelar_correo':
             if not request.user.has_perm('policies.cancel_correoenviado'):
                 return JsonResponse({'error': 'Su perfil no cuenta con el permiso para cancelar envíos.'}, status=403)

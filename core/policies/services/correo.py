@@ -497,14 +497,15 @@ def cotizaciones_a_adjuntar(filas, placa, actual=None):
     primeras = primeras_aseguradoras(filas, MAS_BARATAS)
     renovacion = None
     if actual and actual not in {f['aseguradora_nombre'] for f in primeras}:
-        renovacion = next((f for f in filas if f['aseguradora_nombre'] == actual), None)
-        if renovacion:
-            primeras = primeras + [renovacion]
+        # Sin valor en el comparativo (p. ej. el portal no la cotizó porque ya tiene la póliza): igual se puede adjuntar.
+        renovacion = next((f for f in filas if f['aseguradora_nombre'] == actual), None) or {
+            'posicion': '', 'aseguradora_nombre': actual, 'valor_fmt': 'sin valor en el comparativo', 'origen': 'renovacion'}
+        primeras = primeras + [renovacion]
     manuales = {v.pk: v.documento for v in ValorExterno.objects.filter(pk__in=[f['valor_externo_id'] for f in primeras if f.get('valor_externo_id')])}
     portal = {c.pk: c.pdf for c in Cotizacion.objects.filter(pk__in=[f['cotizacion_id'] for f in primeras if f.get('cotizacion_id')])}
     resultado = []
     for fila in primeras:
-        manual = fila['origen'] == 'manual'
+        manual = fila.get('origen') == 'manual'
         ref_id = fila.get('valor_externo_id') if manual else fila.get('cotizacion_id')
         documento = None if fila is renovacion else (manuales if manual else portal).get(ref_id)
         resultado.append({
@@ -601,6 +602,8 @@ def armar(plantilla, vehiculo, usuario, para_envio=False):
         'avisos': avisos,
         'adjunto': f'Comparativo {vehiculo.placa}.pdf' if plantilla.adjuntar_pdf else '',
         'cotizaciones': cotizaciones,
+        'actual': actual,  # aseguradora actual del vehículo (nombre) y si la indicó el asesor
+        'actual_manual': resultado.get('actual_manual', False),
     }
 
 

@@ -30,6 +30,7 @@ var correoCotizacion = (function () {
         renovacion = null;
         ultimasCotizaciones = r.cotizaciones || [];
         pintarCotizaciones(ultimasCotizaciones);
+        pintarActual(r.actual);
         $('#pcAdjunto').attr('href', r.pdf_url).find('span').text(r.adjunto);
         horario = r.horario || {en_horario: true};
         var avisoHorario = horario.en_horario ? '' : '<div class="pc-aviso"><i class="fa-solid fa-clock"></i> Fuera del horario hábil (' +
@@ -43,6 +44,17 @@ var correoCotizacion = (function () {
             ? '<i class="fa-solid fa-paper-plane"></i> Enviar correo' : '<i class="fa-solid fa-clock"></i> Programar envío');
         document.getElementById('pcCorreoMarco').srcdoc = r.html;
         plantillaId = r.plantilla_id;
+    }
+
+    // «Aseguradora actual»: la que dijo el portal o la póliza, o la que indique el asesor. Con ella aparece «Adjuntar PDF
+    // de la renovación» en «Pólizas», aunque no esté entre las más baratas ni tenga valor en el comparativo.
+    function pintarActual(a) {
+        a = a || {aseguradoras: []};
+        var $sel = $('#pcActual').empty().append($('<option>').val('').text('No se sabe / según los portales'));
+        a.aseguradoras.forEach(function (x) { $sel.append($('<option>').val(x.id).text(x.nombre)); });
+        $sel.val(a.id ? String(a.id) : '');
+        $('#pcActualNota').text(!a.nombre ? 'Si el cliente tiene póliza vigente, elija con qué aseguradora para adjuntar su renovación.'
+            : a.manual ? 'Indicada por un asesor.' : 'Según el portal de la aseguradora o la póliza registrada.');
     }
 
     // Últimos correos de la placa: enviados, con error, cancelados y los programados (que se pueden cancelar).
@@ -66,7 +78,7 @@ var correoCotizacion = (function () {
             var origen = c.manual ? 'valor manual' : (c.tiene_pdf ? 'cotizado por el bot · PDF del portal' : 'cotizado por el bot · el bot no trajo el PDF');
             // Aseguradora actual fuera de las 2 más baratas: su renovación se adjunta solo si el asesor sube el PDF.
             if (c.renovacion) { origen = 'aseguradora actual · renovación (opcional: se adjunta solo a este correo, no se guarda)'; }
-            var cabeza = '<span class="pc-cot-pos">' + c.posicion + '</span><span class="pc-cot-datos"><b>' + esc(c.aseguradora) +
+            var cabeza = '<span class="pc-cot-pos">' + (c.posicion || '<i class="fa-solid fa-rotate"></i>') + '</span><span class="pc-cot-datos"><b>' + esc(c.aseguradora) +
                 '</b><small>' + esc(c.valor_fmt) + ' · ' + origen + '</small></span>';
             var datos = ' data-tipo="' + c.tipo + '" data-id="' + c.ref_id + '"';
             var acciones;
@@ -154,6 +166,18 @@ var correoCotizacion = (function () {
         if (!$modal.length) { return; }
         url = $modal.data('url');
         $('#pcPlantilla').on('change', function () { cargar(this.value); });
+        $('#pcActual').on('change', function () {
+            $.ajax({url: url, type: 'POST', headers: {'X-CSRFToken': csrftoken}, dataType: 'json',
+                data: {action: 'aseguradora_actual', aseguradora_id: this.value}})
+                .done(function (r) {
+                    if (r.error) { message_error(r.error); return; }
+                    renovacion = null;
+                    ultimasCotizaciones = r.cotizaciones || [];
+                    pintarCotizaciones(ultimasCotizaciones);
+                    pintarActual(r.actual);
+                })
+                .fail(function (xhr) { message_error((xhr.responseJSON && xhr.responseJSON.error) || 'No se pudo guardar la aseguradora actual.'); });
+        });
         $('#pcEnviar').on('click', enviar);
         $('#pcEnviados').on('click', '.pc-cancelar-correo', function (e) {
             e.preventDefault();
