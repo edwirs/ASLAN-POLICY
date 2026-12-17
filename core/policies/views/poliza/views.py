@@ -13,6 +13,7 @@ from django.views.decorators.gzip import gzip_page
 
 from core.policies.forms import PolizaForm
 from core.policies.models import Aseguradora, Asesor, Cotizacion, CuotaPoliza, Poliza, TipoPoliza, Vehiculo
+from core.policies.services.alcance import limitar
 from core.policies.services.polizas import (DIAS_AVISO_RENOVACION, MAX_CUOTAS, asesor_de, generar_cuotas, opciones_poliza,
                                            resolver_opcion, sumar_meses)
 from core.security.mixins import StrictPermissionMixin
@@ -68,7 +69,7 @@ class PolizaListView(StrictPermissionMixin, TemplateView):
         try:
             if action == 'search':
                 hoy = date.today()
-                base = self._acotar(Poliza.objects.all(), request.POST)
+                base = self._acotar(limitar(Poliza.objects.all(), request.user), request.POST)
                 qs = (base.select_related('vehiculo', 'tomador', 'tomador__document_type', 'asesor', 'aseguradora',
                                           'tipo_poliza', 'zona_circulacion', 'zona_circulacion__departamento')
                       .annotate(cuotas_atrasadas=Count('cuotas', filter=Q(cuotas__pagada=False, cuotas__fecha__lt=hoy)),
@@ -87,7 +88,7 @@ class PolizaListView(StrictPermissionMixin, TemplateView):
                 if not request.user.has_perm('policies.delete_poliza'):
                     data['error'] = 'Tu perfil no puede eliminar pólizas.'
                 else:
-                    Poliza.objects.get(pk=request.POST.get('id')).delete()
+                    limitar(Poliza.objects, request.user).get(pk=request.POST.get('id')).delete()
             else:
                 data['error'] = 'No ha seleccionado ninguna opción'
         except Exception as e:
@@ -156,7 +157,8 @@ class PolizaCreateView(_PolizaFormMixin, TemplateView):
 
     def _vehiculo(self):
         pk = self.request.GET.get('vehiculo') or self.request.POST.get('vehiculo')
-        return Vehiculo.objects.select_related('tomador', 'tomador__document_type', 'zona_circulacion').filter(pk=pk).first() if pk else None
+        return (limitar(Vehiculo.objects.select_related('tomador', 'tomador__document_type', 'zona_circulacion'), self.request.user)
+                .filter(pk=pk).first() if pk else None)
 
     def _inicial(self, vehiculo):
         g = self.request.GET
@@ -211,7 +213,7 @@ class PolizaCreateView(_PolizaFormMixin, TemplateView):
         context['title'] = 'Registrar póliza elegida'
         context['vehiculo'] = vehiculo
         if vehiculo is None:
-            context['vehiculos'] = Vehiculo.objects.select_related('tomador').order_by('placa')
+            context['vehiculos'] = limitar(Vehiculo.objects.select_related('tomador'), self.request.user).order_by('placa')
             return context
         inicial, cotizacion = self._inicial(vehiculo)
         form = PolizaForm(initial=inicial, vehiculo=vehiculo)
@@ -227,8 +229,8 @@ class PolizaUpdateView(_PolizaFormMixin, TemplateView):
     accion = 'edit'
 
     def get_object(self):
-        return get_object_or_404(Poliza.objects.select_related('vehiculo', 'tomador', 'tomador__document_type', 'cotizacion',
-                                                               'creado_por'), pk=self.kwargs['pk'])
+        return get_object_or_404(limitar(Poliza.objects.select_related('vehiculo', 'tomador', 'tomador__document_type', 'cotizacion',
+                                                                       'creado_por'), self.request.user), pk=self.kwargs['pk'])
 
     def post(self, request, *args, **kwargs):
         data = {}
@@ -275,7 +277,7 @@ class PolizaConvertirView(StrictPermissionMixin, View):
     permission_required = 'policies.add_poliza'
 
     def get(self, request):
-        vehiculo = get_object_or_404(Vehiculo.objects.select_related('tomador'), pk=request.GET.get('vehiculo') or 0)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects.select_related('tomador'), request.user), pk=request.GET.get('vehiculo') or 0)
         hoy = date.today()
         vigente = (vehiculo.polizas.filter(estado='generada', fecha_renovacion__gte=hoy).select_related('aseguradora')
                    .order_by('-fecha_renovacion').first())
@@ -292,7 +294,7 @@ class PolizaConvertirView(StrictPermissionMixin, View):
         })
 
     def post(self, request):
-        vehiculo = get_object_or_404(Vehiculo.objects.select_related('tomador'), pk=request.POST.get('vehiculo') or 0)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects.select_related('tomador'), request.user), pk=request.POST.get('vehiculo') or 0)
         try:
             elegida = resolver_opcion(vehiculo, request.POST.get('opcion', ''))
         except ValueError as exc:

@@ -11,6 +11,7 @@ from django.views.decorators.gzip import gzip_page
 from core.tenants.estado import modulo_activo
 from core.policies.choices import ESTADO_VEHICULO
 from core.policies.models import Vehiculo
+from core.policies.services.alcance import limitar
 from core.policies.services.etapas import ETAPAS, etapa_de, etapas_por_vehiculo
 from core.policies.services.polizas import cambiar_estado
 from core.policies.services.solicitud_actual import de_la_solicitud_actual
@@ -124,7 +125,7 @@ class VehiculoRegistradoListView(StrictPermissionMixin, TemplateView):
         data = {}
         try:
             if request.POST.get('action') == 'search':
-                queryset = (Vehiculo.objects
+                queryset = (limitar(Vehiculo.objects, request.user)
                             .select_related('tomador__document_type', 'tomador__municipality__departamento',
                                             'zona_circulacion__departamento')
                             .annotate(ultima_cotizacion=Max('cotizaciones__created_at'),
@@ -134,12 +135,12 @@ class VehiculoRegistradoListView(StrictPermissionMixin, TemplateView):
                 etapas = etapas_por_vehiculo(vehiculos)
                 data = [{**_fila(v), 'etapa': etapas[v.pk]} for v in vehiculos]
             elif request.POST.get('action') == 'historial':
-                data = _historial(Vehiculo.objects.get(pk=request.POST.get('id')))
+                data = _historial(limitar(Vehiculo.objects, request.user).get(pk=request.POST.get('id')))
             elif request.POST.get('action') == 'estado':
                 if not request.user.has_perm('policies.change_vehiculo_estado'):
                     data['error'] = 'Tu perfil no puede cambiar el estado de un vehículo.'
                 else:
-                    vehiculo = Vehiculo.objects.get(pk=request.POST.get('id'))
+                    vehiculo = limitar(Vehiculo.objects, request.user).get(pk=request.POST.get('id'))
                     estado = request.POST.get('estado')
                     if estado == 'activo' or estado not in dict(ESTADO_VEHICULO):
                         data['error'] = 'Elige un estado válido. Para volver a cotizarlo se reactiva desde «Nueva solicitud».'

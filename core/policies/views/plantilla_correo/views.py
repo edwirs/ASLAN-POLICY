@@ -9,6 +9,7 @@ from django.views.generic import TemplateView, View
 from core.policies.forms import CuentaCorreoForm, PlantillaCorreoForm
 from core.policies.models import Cotizacion, CuentaCorreo, FirmaCorreo, PlantillaCorreo, Vehiculo
 from core.policies.services import correo
+from core.policies.services.alcance import limitar
 from core.security.mixins import StrictPermissionMixin
 from core.user.models import User
 
@@ -38,12 +39,12 @@ def _json(data, status=200):
     return HttpResponse(json.dumps(data), content_type='application/json', status=status)
 
 
-def _vehiculo_de_ejemplo(placa=None):
+def _vehiculo_de_ejemplo(usuario, placa=None):
     """Vehículo para la vista previa: el de la placa pedida o el último que tiene valores cotizados."""
     if placa:
-        return Vehiculo.objects.filter(placa__iexact=placa.strip().replace(' ', '')).select_related('tomador').first()
-    ultima = (Cotizacion.objects.filter(estado_bot='completado').select_related('vehiculo__tomador').order_by('-id').first())
-    return ultima.vehiculo if ultima else Vehiculo.objects.select_related('tomador').order_by('-id').first()
+        return limitar(Vehiculo.objects, usuario).filter(placa__iexact=placa.strip().replace(' ', '')).select_related('tomador').first()
+    ultima = (limitar(Cotizacion.objects, usuario).filter(estado_bot='completado').select_related('vehiculo__tomador').order_by('-id').first())
+    return ultima.vehiculo if ultima else limitar(Vehiculo.objects, usuario).select_related('tomador').order_by('-id').first()
 
 
 class PlantillaCorreoListView(_AccesoModulo, TemplateView):
@@ -148,7 +149,7 @@ class PlantillaCorreoFormView(_AccesoModulo, View):
             'variables': correo.VARIABLES,
             'bloques': correo.BLOQUES,
             'cuerpo_inicial': plantilla.cuerpo if plantilla else '',
-            'ejemplo': _vehiculo_de_ejemplo(),
+            'ejemplo': _vehiculo_de_ejemplo(self.request.user),
         })
 
     def post(self, request, *args, **kwargs):
@@ -188,7 +189,7 @@ class PlantillaCorreoFormView(_AccesoModulo, View):
             borrador.vigencia_cotizacion_dias = 15
         borrador.cuenta = CuentaCorreo.objects.filter(pk=request.POST.get('cuenta') or 0).first()
         PlantillaCorreoForm.aplicar_mostrar(borrador, request.POST.get('promocion_aseguradora'))
-        vehiculo = _vehiculo_de_ejemplo(request.POST.get('placa'))
+        vehiculo = _vehiculo_de_ejemplo(request.user, request.POST.get('placa'))
         if vehiculo is None:
             return _json({'error': 'No hay un vehículo con esa placa para la vista previa.'})
         armado = correo.armar(borrador, vehiculo, request.user)

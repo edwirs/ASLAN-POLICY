@@ -13,6 +13,7 @@ from django.views.generic import TemplateView, View
 
 from core.policies.models import Aseguradora, CorreoEnviado, Cotizacion, PlantillaCorreo, ValorExterno, Vehiculo
 from core.policies.services import correo, horario_habil
+from core.policies.services.alcance import limitar
 from core.policies.services.polizas import registrar_evento
 from core.policies.services.proceso import PLANES_A_MANO, aseguradora_actual, aviso_asegurado
 from core.policies.services.solicitud_actual import de_la_solicitud_actual
@@ -34,8 +35,8 @@ class ComparativoView(StrictPermissionMixin, TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         vehiculo = get_object_or_404(
-            Vehiculo.objects.select_related('tomador', 'tomador__document_type', 'tomador__municipality',
-                                            'zona_circulacion', 'zona_circulacion__departamento'),
+            limitar(Vehiculo.objects.select_related('tomador', 'tomador__document_type', 'tomador__municipality',
+                                                    'zona_circulacion', 'zona_circulacion__departamento'), self.request.user),
             pk=self.kwargs['pk'])
         resultado = construir(vehiculo)
         filas = resultado['filas']
@@ -160,7 +161,7 @@ class ComparativoValoresView(StrictPermissionMixin, View):
     permission_required = 'policies.add_valor_externo'
 
     def post(self, request, pk):
-        vehiculo = get_object_or_404(Vehiculo.objects.select_related('aseguradora_actual'), pk=pk)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects.select_related('aseguradora_actual'), request.user), pk=pk)
         if request.POST.get('action') == 'quitar_actual':
             if vehiculo.aseguradora_actual_id:
                 registrar_evento(vehiculo, 'valor', f'{vehiculo.aseguradora_actual.name}: aseguradora actual', 'Marca quitada',
@@ -247,7 +248,7 @@ class ComparativoSoatView(StrictPermissionMixin, View):
     permission_required = 'policies.view_comparativo'
 
     def post(self, request, pk):
-        vehiculo = get_object_or_404(Vehiculo, pk=pk)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects, request.user), pk=pk)
         texto_valor = str(request.POST.get('soat_valor') or '').strip()
         texto_fecha = str(request.POST.get('soat_vencimiento') or '').strip()
         valor = None
@@ -288,7 +289,7 @@ class ComparativoPdfView(StrictPermissionMixin, View):
     permission_required = 'policies.view_comparativo'
 
     def get(self, request, pk):
-        vehiculo = get_object_or_404(Vehiculo, pk=pk)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects, request.user), pk=pk)
         pdf = correo.pdf_comparativo(request, vehiculo, solo_diferencias=request.GET.get('solo_diferencias') == '1')
         respuesta = HttpResponse(pdf, content_type='application/pdf')
         respuesta['Content-Disposition'] = f'inline; filename="Comparativo {vehiculo.placa}.pdf"'
@@ -336,15 +337,15 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
         if request.GET.get('cotizacion_pdf') or request.GET.get('portal_pdf'):
             # Ver el PDF (subido o del portal): se sirve por aquí (con permiso), nunca por un enlace público de /media.
             if request.GET.get('portal_pdf'):
-                origen = get_object_or_404(Cotizacion.objects.select_related('aseguradora', 'vehiculo'), pk=request.GET['portal_pdf'], vehiculo_id=pk)
+                origen = get_object_or_404(limitar(Cotizacion.objects.select_related('aseguradora', 'vehiculo'), request.user), pk=request.GET['portal_pdf'], vehiculo_id=pk)
                 archivo = origen.pdf
             else:
-                origen = get_object_or_404(ValorExterno.objects.select_related('aseguradora', 'vehiculo'), pk=request.GET['cotizacion_pdf'], vehiculo_id=pk)
+                origen = get_object_or_404(limitar(ValorExterno.objects.select_related('aseguradora', 'vehiculo'), request.user), pk=request.GET['cotizacion_pdf'], vehiculo_id=pk)
                 archivo = origen.documento
             if not archivo:
                 raise Http404
             return FileResponse(archivo.open('rb'), content_type='application/pdf', filename=correo.nombre_pdf_cotizacion(origen.vehiculo.placa, origen.aseguradora.name))
-        vehiculo = get_object_or_404(Vehiculo.objects.select_related('tomador', 'zona_circulacion__departamento'), pk=pk)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects.select_related('tomador', 'zona_circulacion__departamento'), request.user), pk=pk)
         plantilla = correo.plantilla_para(vehiculo, request.GET.get('plantilla'))
         if plantilla is None:
             return JsonResponse({'error': 'No hay plantillas de correo activas. Créelas en Configuraciones › Plantillas de correo.'})
@@ -392,7 +393,7 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
         }
 
     def post(self, request, pk):
-        vehiculo = get_object_or_404(Vehiculo.objects.select_related('tomador'), pk=pk)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects.select_related('tomador'), request.user), pk=pk)
         accion = request.POST.get('action')
         if accion in ('subir_cotizacion', 'quitar_cotizacion'):
             return self._cotizacion_manual(request, vehiculo, accion)
@@ -471,7 +472,7 @@ class ComparativoValorBotView(StrictPermissionMixin, View):
     permission_required = 'policies.add_valor_externo'
 
     def post(self, request, pk, cotizacion_id):
-        vehiculo = get_object_or_404(Vehiculo, pk=pk)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects, request.user), pk=pk)
         cotizacion = Cotizacion.objects.filter(pk=cotizacion_id, vehiculo=vehiculo, estado_bot='completado').first()
         clave = request.POST.get('clave', '')
         fila = next((f for f in construir(vehiculo)['filas']
@@ -506,7 +507,7 @@ class ComparativoValorManualView(StrictPermissionMixin, View):
     permission_required = 'policies.add_valor_externo'
 
     def post(self, request, pk, valor_id):
-        vehiculo = get_object_or_404(Vehiculo, pk=pk)
+        vehiculo = get_object_or_404(limitar(Vehiculo.objects, request.user), pk=pk)
         actual = ValorExterno.objects.select_related('aseguradora').filter(pk=valor_id, vehiculo=vehiculo).first()
         if actual is None:
             return JsonResponse({'error': 'Ese valor ya no existe: recargue el comparativo.'}, status=404)

@@ -67,6 +67,7 @@ TIPO_EVENTO_VEHICULO = (
     ('estado', 'Cambio de estado'),
     ('propietario', 'Cambio de propietario'),
     ('vehiculo', 'Otro vehículo 0 km con la misma placa'),
+    ('responsable', 'Cambio de responsable'),
     ('ciudad', 'Cambio de ciudad de circulación'),
     ('decision', 'Decisión del cliente'),
     ('correo', 'Cotización enviada por correo'),

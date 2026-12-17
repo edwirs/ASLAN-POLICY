@@ -15,6 +15,7 @@ from django.db.models import Count, Exists, OuterRef
 
 from core.policies.models import CorreoAdjunto, CorreoEnviado
 from core.policies.services import correo, horario_habil
+from core.policies.services.alcance import limitar
 from core.security.mixins import StrictPermissionMixin
 
 MODULE_NAME = 'Cotizador'
@@ -123,14 +124,14 @@ class CorreoSeguimientoView(StrictPermissionMixin, TemplateView):
         data = {}
         try:
             if accion == 'search':
-                correos = (CorreoEnviado.objects.select_related('vehiculo__tomador', 'enviado_por', 'cuenta')
+                correos = (limitar(CorreoEnviado.objects, request.user).select_related('vehiculo__tomador', 'enviado_por', 'cuenta')
                            .annotate(tiene_adjuntos=Exists(CorreoAdjunto.objects.filter(correo=OuterRef('pk'))))
                            .order_by('-created_at', '-id'))
                 correos = list(correos)
                 envios = _envios_por_vehiculo([c.vehiculo_id for c in correos])
                 data = [_fila(c, envios) for c in correos]
             elif accion == 'detalle':
-                c = (CorreoEnviado.objects.select_related('vehiculo__tomador', 'enviado_por', 'cuenta')
+                c = (limitar(CorreoEnviado.objects, request.user).select_related('vehiculo__tomador', 'enviado_por', 'cuenta')
                      .annotate(tiene_adjuntos=Exists(CorreoAdjunto.objects.filter(correo=OuterRef('pk')))).get(pk=request.POST.get('id')))
                 data = {**_fila(c), 'html': _cuerpo_sin_imagenes(c.html),
                         'adjuntos': [a.strip() for a in (c.adjunto or '').split(',') if a.strip()]}
@@ -138,7 +139,7 @@ class CorreoSeguimientoView(StrictPermissionMixin, TemplateView):
                 if not request.user.has_perm(ACCIONES[accion]):
                     data['error'] = 'Su perfil no cuenta con el permiso para esta acción.'
                 else:
-                    c = CorreoEnviado.objects.select_related('vehiculo', 'cuenta', 'enviado_por').get(pk=request.POST.get('id'))
+                    c = limitar(CorreoEnviado.objects, request.user).select_related('vehiculo', 'cuenta', 'enviado_por').get(pk=request.POST.get('id'))
                     data = self._accion(request, accion, c)
             else:
                 data['error'] = 'No ha seleccionado ninguna opción'

@@ -282,7 +282,8 @@ def responder(usuario, texto, mensajes_previos=None):
         return r
     if aseguradora and _tiene(t, 'fall', 'error', 'que paso', 'por que') and usuario.has_perm('policies.view_vehiculo'):
         from core.policies.models import Cotizacion  # import local: evita ciclo al cargar el módulo
-        ultima = (Cotizacion.objects.select_related('vehiculo').filter(aseguradora__name=aseguradora, estado_bot='error').order_by('-id').first())
+        from core.policies.services.alcance import limitar
+        ultima = (limitar(Cotizacion.objects.select_related('vehiculo'), usuario).filter(aseguradora__name=aseguradora, estado_bot='error').order_by('-id').first())
         if ultima:
             _detalle(usuario, r, ultima.vehiculo.placa)
             r.texto = f'La última falla de **{aseguradora}** fue con la placa **{ultima.vehiculo.placa}**:\n\n' + r.texto

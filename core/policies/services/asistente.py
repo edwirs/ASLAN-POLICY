@@ -34,6 +34,7 @@ from core.policies.services.coberturas import secciones_de
 from core.policies.services.credenciales import credencial_vigente, faltantes
 from core.policies.services.proceso import resumen_por_vehiculo, serializar_cotizacion, ultimas_por_aseguradora
 from core.policies.services.solicitud_actual import de_la_solicitud_actual
+from core.policies.services.alcance import limitar
 from core.policies.services.reenvio import motivo_para_no_reenviar, reenviar
 
 logger = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ def _url(nombre, *args):
 
 
 def _resumen_cotizaciones(usuario, dias=30):
-    d = panel.datos_panel(dias)
+    d = panel.datos_panel(dias, usuario)
     k, g = d['kpi'], d['graficas']['aseguradoras']
     por_aseg = [{'aseguradora': n, 'completadas': g['ok'][i], 'avisos_del_portal': g['aviso'][i], 'con_error': g['error'][i]}
                 for i, n in enumerate(g['categorias'])]
@@ -99,7 +100,7 @@ def _buscar_solicitud(usuario, texto):
     if len(texto) < 3:
         return {'error': 'Escribe al menos 3 caracteres (placa, nombre o documento del tomador).'}
     filtro = Q(placa__icontains=texto) | Q(tomador__names__icontains=texto) | Q(tomador__dni=texto)
-    vehiculos = list(Vehiculo.objects.select_related('tomador').filter(filtro).order_by('-created_at')[:5])
+    vehiculos = list(limitar(Vehiculo.objects.select_related('tomador'), usuario).filter(filtro).order_by('-created_at')[:5])
     if not vehiculos:
         return {'encontradas': 0, 'mensaje': f'No hay solicitudes que coincidan con «{texto}».'}
     return {'encontradas': len(vehiculos), 'solicitudes': _filas_vehiculos(vehiculos), 'enlace_listado': _url('vehiculo_list')}
@@ -107,12 +108,12 @@ def _buscar_solicitud(usuario, texto):
 
 def _ultimas_solicitudes(usuario, cantidad=5):
     cantidad = max(1, min(int(cantidad or 5), 10))
-    vehiculos = list(Vehiculo.objects.select_related('tomador').order_by('-created_at')[:cantidad])
+    vehiculos = list(limitar(Vehiculo.objects.select_related('tomador'), usuario).order_by('-created_at')[:cantidad])
     return {'solicitudes': _filas_vehiculos(vehiculos), 'enlace_listado': _url('vehiculo_list')}
 
 
 def _detalle_solicitud(usuario, placa):
-    v = Vehiculo.objects.select_related('tomador', 'zona_circulacion__departamento').filter(placa__iexact=(placa or '').strip()).first()
+    v = limitar(Vehiculo.objects.select_related('tomador', 'zona_circulacion__departamento'), usuario).filter(placa__iexact=(placa or '').strip()).first()
     if not v:
         return {'error': f'No existe una solicitud con la placa {placa}.'}
     cotizaciones = []
@@ -142,7 +143,7 @@ def _detalle_solicitud(usuario, placa):
 
 
 def _comparativo_de_placa(usuario, placa):
-    v = Vehiculo.objects.filter(placa__iexact=(placa or '').strip()).first()
+    v = limitar(Vehiculo.objects, usuario).filter(placa__iexact=(placa or '').strip()).first()
     if not v:
         return {'error': f'No existe una solicitud con la placa {placa}.'}
     c = comparativo.construir(v)
@@ -169,7 +170,7 @@ def _coberturas(usuario, aseguradora):
 
 
 def _pendientes(usuario):
-    a = panel.datos_panel(30)['atencion']
+    a = panel.datos_panel(30, usuario)['atencion']
     salida = {
         'aseguradoras_que_piden_cambiar_contrasena': a['claves'],
         'cotizaciones_esperando_codigo_de_verificacion': a['esperando'],
@@ -201,7 +202,7 @@ def _asesores(usuario):
 
 def _proponer_reenvio(usuario, placa, aseguradora):
     """NO reenvía: valida y prepara un botón firmado para que el usuario lo confirme en pantalla."""
-    v = Vehiculo.objects.filter(placa__iexact=(placa or '').strip()).first()
+    v = limitar(Vehiculo.objects, usuario).filter(placa__iexact=(placa or '').strip()).first()
     if not v:
         return {'error': f'No existe una solicitud con la placa {placa}.'}
     a = Aseguradora.objects.filter(name__iexact=(aseguradora or '').strip()).first()
@@ -236,7 +237,7 @@ def ejecutar_accion(usuario, token):
     if datos.get('a') == 'reenviar':
         if not usuario.has_perm('policies.add_vehiculo'):
             return False, 'Tu perfil no puede reenviar cotizaciones.'
-        original = Cotizacion.objects.select_related('aseguradora', 'vehiculo', 'tomador').filter(pk=datos.get('c')).first()
+        original = limitar(Cotizacion.objects.select_related('aseguradora', 'vehiculo', 'tomador'), usuario).filter(pk=datos.get('c')).first()
         if original is None:
             return False, 'No se encontró la cotización original.'
         nueva, motivo = reenviar(original, usuario)

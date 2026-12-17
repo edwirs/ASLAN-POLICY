@@ -22,6 +22,9 @@ var vehiculo = {
     },
 
     list: function () {
+        // Quien ve las solicitudes de todos ve además de quién es cada una (en el «+»).
+        var veTodas = $('#vehiculoPermisos').data('ve-todas') === 1;
+        var puedePasar = !!document.getElementById('responsablesDatos');
         $('#data').DataTable({
             autoWidth: false,
             destroy: true,
@@ -54,8 +57,7 @@ var vehiculo = {
                 {data: "etapa", className: 'min-tablet-l', responsivePriority: 2},
                 {data: "ultima_cotizacion"},
                 {data: "proceso"},
-                {data: "id"},
-            ],
+            ].concat(veTodas ? [{data: "responsable"}] : [], [{data: "id"}]),
             columnDefs: [
                 {
                     targets: [0],
@@ -111,8 +113,18 @@ var vehiculo = {
                         return vehiculo.chips(data);
                     }
                 },
-                {
+            ].concat(veTodas ? [{
                     targets: [6],
+                    className: 'none',
+                    render: function (data, type, row) {
+                        if (type !== 'display') { return data || ''; }
+                        return '<span>' + (data ? Etapa.esc(data) : '<span class="text-muted">Sin responsable</span>') + '</span>' +
+                            (puedePasar ? ' <button type="button" class="btn btn-link btn-sm p-0 ms-2 btn-responsable" data-id="' + row.id + '" data-placa="' +
+                                Etapa.esc(row.placa) + '" data-responsable="' + (row.responsable_id || '') + '">Cambiar</button>' : '');
+                    }
+                }] : [], [
+                {
+                    targets: [-1],
                     className: 'all text-center text-nowrap',
                     orderable: false,
                     render: function (data, type, row) {
@@ -140,7 +152,7 @@ var vehiculo = {
                         return botones;
                     }
                 },
-            ],
+            ]),
             drawCallback: function (settings) {
                 $('.tooltip').remove();
                 enable_tooltip();
@@ -253,7 +265,7 @@ $(function () {
                 toastr.success(mensaje);
                 $('#data').DataTable().ajax.reload(null, false);
             })
-            .fail(function () { message_error('No se pudo guardar la decisión del cliente'); });
+            .fail(function () { message_error('No se pudo guardar el cambio'); });
     };
     $('#btnGuardarNoCompro').on('click', function () {
         if (!$('#noComproMotivo').val()) { return message_error('Elige el motivo por el que el cliente no compró.'); }
@@ -264,6 +276,20 @@ $(function () {
     $('#data').on('click', '.btn-deshacer-no-compro', function () {
         $('.tooltip').remove();
         decision({action: 'deshacer_no_compro', id: $(this).data('id')}, 'Listo: vuelve a «Esperando decisión»');
+    });
+
+    // Pasar la solicitud a otro usuario (solo quien tiene el permiso).
+    $('#data').on('click', '.btn-responsable', function () {
+        var id = $(this).data('id'), actual = String($(this).data('responsable')), opciones = {};
+        JSON.parse(document.getElementById('responsablesDatos').textContent).forEach(function (u) { opciones['u' + u.id] = u.nombre; });
+        Swal.fire({
+            title: 'Responsable de ' + $(this).data('placa'), text: 'Quien quede como responsable verá esta solicitud y podrá trabajarla.',
+            input: 'select', inputOptions: opciones, inputValue: actual ? 'u' + actual : '', inputPlaceholder: 'Elige el usuario…',
+            showCancelButton: true, confirmButtonText: 'Guardar', cancelButtonText: 'Cancelar',
+            inputValidator: function (v) { return v ? undefined : 'Elige el usuario.'; }
+        }).then(function (r) {
+            if (r.isConfirmed) { decision({action: 'responsable', id: id, responsable: r.value.slice(1)}, 'Responsable actualizado'); }
+        });
     });
 
     procesoVista.modal = new bootstrap.Modal(document.getElementById('modalProceso'));

@@ -9,6 +9,7 @@ from django.views import View
 
 from core.tenants.estado import modulo_activo
 from core.policies.models import Poliza, Vehiculo
+from core.policies.services.alcance import limitar
 from core.policies.services.etapas import etapas_por_vehiculo
 
 MAX_RESULTADOS = 8
@@ -32,7 +33,7 @@ class BuscarView(LoginRequiredMixin, View):
         filtro = (Q(placa__icontains=placa) | Q(tomador__dni__icontains=q) | Q(tomador__names__icontains=q)
                   | Q(polizas__numero_poliza__icontains=q) | Q(polizas__tomador__names__icontains=q)
                   | Q(polizas__tomador__dni__icontains=q))
-        vehiculos = list(Vehiculo.objects.filter(filtro).select_related('tomador', 'tomador__document_type', 'zona_circulacion')
+        vehiculos = list(limitar(Vehiculo.objects.filter(filtro), user).select_related('tomador', 'tomador__document_type', 'zona_circulacion')
                          .distinct().order_by('placa')[:MAX_RESULTADOS])
         etapas = etapas_por_vehiculo(vehiculos)
         con_polizas = set(Poliza.objects.filter(vehiculo__in=vehiculos).values_list('vehiculo_id', flat=True))

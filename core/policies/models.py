@@ -219,6 +219,9 @@ class TipoPoliza(models.Model):
 
 class Vehiculo(models.Model):
     tomador = models.ForeignKey(Client, on_delete=models.PROTECT, related_name='vehiculos', verbose_name='Tomador')
+    # Quién trabaja esta solicitud: sin el permiso «ver las de todos», un usuario solo ve las suyas (services/alcance).
+    responsable = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+                                    verbose_name='Responsable de la solicitud')
     placa = models.CharField(max_length=10, unique=True, verbose_name='Placa')
     referencia = models.CharField(max_length=150, null=True, blank=True, verbose_name='Referencia (línea y versión)')
     modelo = models.PositiveIntegerField(null=True, blank=True, verbose_name='Modelo (año)')
@@ -316,6 +319,8 @@ class Vehiculo(models.Model):
             ('add_valor_externo', 'Registrar valores de aseguradoras sin bot'),
             ('use_asistente', 'Usar el asistente Aslani'),
             ('change_vehiculo_estado', 'Cambiar el estado de un vehículo (vendido, siniestrado…)'),
+            ('view_todas_solicitudes', 'Ver las solicitudes de todos los usuarios (sin este permiso, solo las propias)'),
+            ('change_responsable', 'Cambiar el responsable de una solicitud (pasarla a otro usuario)'),
         )
 
 

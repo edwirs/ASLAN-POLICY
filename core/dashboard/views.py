@@ -13,8 +13,8 @@ class DashboardView(LoginRequiredMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         context['title'] = 'Panel de control'
         context['dashboard'] = Dashboard.objects.first()
-        context['panel'] = datos_panel(self.request.GET.get('dias'))
+        context['panel'] = datos_panel(self.request.GET.get('dias'), self.request.user)
         user = self.request.user
         if user.has_perm('policies.view_poliza') or user.has_perm('policies.view_vehiculo'):
-            context['seguimiento'] = datos_seguimiento(self.request.GET.get('dias'))
+            context['seguimiento'] = datos_seguimiento(self.request.GET.get('dias'), user)
         return context

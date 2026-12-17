@@ -71,6 +71,10 @@ $(function () {
             return;
         }
         $.getJSON(lookupUrl, {tipo: 'placa', valor: placa}).done(function (data) {
+            if (data.ocupado) {
+                toastr.warning(data.ocupado);
+                return;
+            }
             aplicarEstadoPlaca(data.found ? data.estado_placa : null);
             if (data.found && data.zona_circulacion_id && !$('select[name="zona_circulacion"]').val()) {
                 $('select[name="zona_circulacion"]').val(data.zona_circulacion_id).trigger('change');
@@ -167,7 +171,12 @@ $(function () {
             return;
         }
         var $boton = $('#btnConsultar').prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Consultando...');
+        $error.addClass('d-none');
         $.getJSON(lookupUrl, {tipo: tipo, valor: valor}).done(function (data) {
+            if (data.ocupado) {  // lo trabaja otro usuario: no se muestra nada del cliente ni se sigue
+                $error.removeClass('d-none').text(data.ocupado);
+                return;
+            }
             limpiarTomador();
             if (tipo === 'placa') {
                 $('input[name="placa"]').val(valor.toUpperCase());

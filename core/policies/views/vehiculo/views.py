@@ -11,6 +11,7 @@ from django.views.decorators.gzip import gzip_page
 from core.tenants.estado import modulo_activo
 from core.policies.choices import MOTIVO_NO_COMPRO
 from core.policies.models import Aseguradora, Cotizacion, Poliza, ValorExterno, Vehiculo
+from core.policies.services.alcance import CAMBIAR_RESPONSABLE, limitar, ve_todas
 from core.policies.services.bots import BOTS_DISPONIBLES
 from core.policies.services.comparativo import aseguradoras_sin_bot, inicio_automatico
 from core.policies.services.etapas import ETAPAS, etapa_de, etapas_por_vehiculo
@@ -18,6 +19,7 @@ from core.policies.services.polizas import registrar_evento
 from core.policies.services.proceso import EN_CURSO, PLANES_A_MANO, avisos_asegurado, marcas_actual, resumen_por_vehiculo
 from core.policies.services.solicitud_actual import de_la_solicitud_actual
 from core.security.mixins import GroupPermissionMixin
+from core.user.models import User
 
 MODULE_NAME = 'Cotizador'
 
@@ -57,6 +59,8 @@ class VehiculoListView(GroupPermissionMixin, TemplateView):
     permission_required = 'policies.view_vehiculo'
 
     def post(self, request, *args, **kwargs):
+        if not request.user.has_perm(self.permission_required):  # el mixin solo lo revisa al abrir la página
+            return HttpResponse(json.dumps({'error': 'Tu perfil no puede ver las solicitudes.'}), content_type='application/json', status=403)
         data = {}
         action = request.POST.get('action')
         try:
@@ -64,7 +68,7 @@ class VehiculoListView(GroupPermissionMixin, TemplateView):
                 data = []
                 # Todo en pocas consultas (no una por fila) y solo los datos que pinta la tabla: con miles de
                 # vehículos la respuesta completa de toJSON() pesaba varios MB.
-                vehiculos = list(Vehiculo.objects.select_related('tomador__document_type', 'zona_circulacion__departamento'))
+                vehiculos = list(limitar(Vehiculo.objects.select_related('tomador__document_type', 'zona_circulacion__departamento', 'responsable'), request.user))
                 resumenes = resumen_por_vehiculo(vehiculos)
                 # Aseguradoras sin ningún valor (ni del bot ni a mano), por vehículo: la modal del comparativo las
                 # ofrece para registrarlas (sin bot que nadie informó, y con bot que falló o no se cotizó).
@@ -87,8 +91,12 @@ class VehiculoListView(GroupPermissionMixin, TemplateView):
                 # Con póliza vigente el inicio de la nueva vigencia sale solo; sin ella la modal lo pide (solicitud nueva).
                 fin_poliza = dict(Poliza.objects.filter(vehiculo__in=vehiculos, estado='generada', tomador=F('vehiculo__tomador')).values('vehiculo_id')
                                   .annotate(fin=Max('fecha_renovacion')).values_list('vehiculo_id', 'fin'))
+                ver_responsable = ve_todas(request.user)
                 for vehiculo in vehiculos:
                     item = _fila(vehiculo)
+                    if ver_responsable:
+                        item['responsable'] = (vehiculo.responsable.names or vehiculo.responsable.username) if vehiculo.responsable else ''
+                        item['responsable_id'] = vehiculo.responsable_id
                     item['etapa'] = etapas[vehiculo.pk]
                     item['ultima_cotizacion'] = etapas[vehiculo.pk]['ultima_cotizacion']
                     item['tiene_valor_externo'] = vehiculo.pk in con_valor_manual
@@ -109,6 +117,8 @@ class VehiculoListView(GroupPermissionMixin, TemplateView):
                     data.append(item)
             elif action in ('no_compro', 'deshacer_no_compro'):
                 data = self._no_compro(request, action)
+            elif action == 'responsable':
+                data = self._cambiar_responsable(request)
             else:
                 data['error'] = 'No ha seleccionado ninguna opción'
         except Exception as e:
@@ -116,11 +126,28 @@ class VehiculoListView(GroupPermissionMixin, TemplateView):
         return HttpResponse(json.dumps(data), content_type='application/json')
 
     @staticmethod
+    def _cambiar_responsable(request):
+        """Pasa la solicitud a otro usuario: desde ese momento la ve él (y quien pueda ver las de todos)."""
+        if not request.user.has_perm(CAMBIAR_RESPONSABLE):
+            return {'error': 'Tu perfil no puede cambiar el responsable de una solicitud.'}
+        vehiculo = limitar(Vehiculo.objects.select_related('responsable'), request.user).get(pk=request.POST.get('id'))
+        nuevo = User.objects.filter(pk=request.POST.get('responsable') or 0, is_active=True).first()
+        if nuevo is None:
+            return {'error': 'Elige el usuario que queda como responsable.'}
+        if nuevo.pk != vehiculo.responsable_id:
+            anterior = vehiculo.responsable
+            vehiculo.responsable = nuevo
+            vehiculo.save(update_fields=['responsable'])
+            registrar_evento(vehiculo, 'responsable', (anterior.names or anterior.username) if anterior else 'Sin responsable',
+                             nuevo.names or nuevo.username, '', request.user)
+        return {'ok': True}
+
+    @staticmethod
     def _no_compro(request, action):
         """«El cliente no compró»: cierra la cotización sin póliza (no bloquea la placa; se puede volver a cotizar)."""
         if not request.user.has_perm('policies.add_poliza'):
             return {'error': 'Tu perfil no puede registrar la decisión del cliente.'}
-        vehiculo = Vehiculo.objects.get(pk=request.POST.get('id'))
+        vehiculo = limitar(Vehiculo.objects, request.user).get(pk=request.POST.get('id'))
         if action == 'deshacer_no_compro':
             anterior = vehiculo.get_no_compro_motivo_display() or 'No compró'
             vehiculo.no_compro_fecha, vehiculo.no_compro_motivo, vehiculo.no_compro_nota = None, '', ''
@@ -145,6 +172,10 @@ class VehiculoListView(GroupPermissionMixin, TemplateView):
         context['create_url'] = reverse_lazy('solicitud_cotizacion_create')
         context['list_url'] = reverse_lazy('vehiculo_list')
         user = self.request.user
+        context['ve_todas'] = ve_todas(user)
+        # Usuarios a los que se les puede pasar una solicitud (solo si este usuario puede hacerlo).
+        context['responsables'] = ([{'id': u.pk, 'nombre': u.names or u.username} for u in User.objects.filter(is_active=True).order_by('names', 'username')]
+                                   if user.has_perm(CAMBIAR_RESPONSABLE) else [])
         context['puede_comparar'] = user.has_perm('policies.view_comparativo')
         context['puede_registrar_valores'] = user.has_perm('policies.add_valor_externo')
         context['puede_registrar_poliza'] = user.has_perm('policies.add_poliza') and modulo_activo(self.request, 'cartera')

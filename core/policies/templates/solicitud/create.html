@@ -18,7 +18,7 @@
     <link rel="stylesheet" href="{% static 'solicitud/css/proceso.css' %}?v=4">
     <script>window.PROCESO_URLS = {verificacion: "{% url 'solicitud_verificar_cotizacion' %}", completarReenviar: "{% url 'solicitud_completar_y_reenviar' 0 %}", valorManual: "{% url 'vehiculo_comparativo_valores' 0 %}", puedeValorManual: {{ perms.policies.add_valor_externo|yesno:'true,false' }}};</script>
     <script src="{% static 'solicitud/js/proceso.js' %}?v=9"></script>
-    <script src="{% static 'solicitud/js/form.js' %}?v=10"></script>
+    <script src="{% static 'solicitud/js/form.js' %}?v=11"></script>
 {% endblock %}
 
 {% block content %}

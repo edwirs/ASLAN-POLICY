@@ -9,6 +9,7 @@ from django.views.generic import TemplateView
 
 from core.policies.forms import SolicitudCotizacionForm
 from core.policies.models import Aseguradora, AseguradoraCredencial, Cotizacion, TipoPoliza, Vehiculo
+from core.policies.services.alcance import OCUPADA_CLIENTE, OCUPADA_PLACA, cliente_de_otro, limitar, puede_ver
 from core.policies.services.bots import BOTS_DISPONIBLES
 from core.policies.services.bots.runner import lanzar_bot_en_segundo_plano
 from core.policies.services.clientes import (buscar_cliente_por_documento, cliente_por_documento_escrito, get_or_update_client,
@@ -70,6 +71,8 @@ def consultar_registro(request):
     """Busca por cédula o placa si ya existe un registro guardado (Cliente o
     Vehículo) y, de existir, retorna los datos para autocompletar el
     formulario de Nueva Cotización."""
+    if not request.user.has_perm('policies.add_vehiculo'):
+        return _json({'found': False, 'error': 'Tu perfil no puede registrar solicitudes.'}, status=403)
     tipo = request.GET.get('tipo')
     valor = (request.GET.get('valor') or '').strip()
     data = {'found': False}
@@ -79,9 +82,11 @@ def consultar_registro(request):
     try:
         if tipo == 'dni':
             client = cliente_por_documento_escrito(valor)  # un NIT con su dígito (900123456-7) se busca por el número
-            if client:
+            if cliente_de_otro(request.user, client):
+                data['ocupado'] = OCUPADA_CLIENTE
+            elif client:
                 data = _client_lookup_data(client)
-                vehiculos = list(client.vehiculos.select_related('zona_circulacion').all())
+                vehiculos = list(limitar(client.vehiculos.select_related('zona_circulacion'), request.user))
                 if len(vehiculos) == 1:
                     data['placa'] = vehiculos[0].placa
                     data['zona_circulacion_id'] = vehiculos[0].zona_circulacion_id
@@ -98,7 +103,9 @@ def consultar_registro(request):
                     ]
         elif tipo == 'placa':
             vehiculo = Vehiculo.objects.select_related('tomador').filter(placa=valor.upper()).first()
-            if vehiculo:
+            if vehiculo and not puede_ver(request.user, vehiculo):
+                data['ocupado'] = OCUPADA_PLACA
+            elif vehiculo:
                 data = _client_lookup_data(vehiculo.tomador)
                 data['zona_circulacion_id'] = vehiculo.zona_circulacion_id
                 data['estado_placa'] = _estado_placa(vehiculo)
@@ -117,9 +124,11 @@ def iniciar_cotizacion(request):
     if request.method != 'POST':
         return HttpResponse(json.dumps({'error': 'Método no permitido'}), content_type='application/json', status=405)
 
+    if not request.user.has_perm('policies.add_vehiculo'):
+        return _json({'error': 'Tu perfil no puede registrar solicitudes.'}, status=403)
     vehiculo_id = request.POST.get('vehiculo_id')
     try:
-        vehiculo = Vehiculo.objects.select_related('tomador').get(pk=vehiculo_id)
+        vehiculo = limitar(Vehiculo.objects.select_related('tomador'), request.user).get(pk=vehiculo_id)
     except (Vehiculo.DoesNotExist, ValueError, TypeError):
         return HttpResponse(json.dumps({'error': 'No se encontró el vehículo indicado'}), content_type='application/json')
     if vehiculo.bloqueado_para_cotizar:
@@ -176,10 +185,10 @@ def estado_cotizaciones(request):
     frontend mientras los bots corren). Devuelve el detalle completo: paso,
     error clasificado, qué hacer, datos usados y planes."""
     ids = [i for i in (request.GET.get('ids') or '').split(',') if i.strip().isdigit()]
-    cotizaciones = list(Cotizacion.objects.select_related(
+    cotizaciones = list(limitar(Cotizacion.objects.select_related(
         'aseguradora', 'vehiculo', 'tomador', 'tomador__document_type',
         'vehiculo__zona_circulacion', 'vehiculo__zona_circulacion__departamento',
-    ).filter(pk__in=ids))
+    ), request.user).filter(pk__in=ids))
     marcar_interrumpidas(cotizaciones)
     vehiculos = {c.vehiculo_id: c.vehiculo for c in cotizaciones}
     terminaron = not any(c.estado_bot in EN_CURSO for c in cotizaciones)
@@ -197,7 +206,7 @@ def proceso_vehiculo(request, pk):
     """Estado actual de una solicitud (vehículo): la última cotización de cada
     aseguradora activa. Lo usa el botón «Ver proceso» del listado."""
     try:
-        vehiculo = Vehiculo.objects.select_related('tomador').get(pk=pk)
+        vehiculo = limitar(Vehiculo.objects.select_related('tomador'), request.user).get(pk=pk)
     except Vehiculo.DoesNotExist:
         return _json({'error': 'No se encontró la solicitud'}, status=404)
     ultimas = ultimas_por_aseguradora(vehiculo)
@@ -219,7 +228,7 @@ def completar_y_reenviar(request, pk):
     las aseguradoras elegidas (`cotizaciones` = ids de las fallidas)."""
     if not request.user.has_perm('policies.add_vehiculo'):
         return _json({'error': 'Tu perfil no puede corregir ni reenviar solicitudes.'}, status=403)
-    vehiculo = Vehiculo.objects.select_related('tomador').filter(pk=pk).first()
+    vehiculo = limitar(Vehiculo.objects.select_related('tomador'), request.user).filter(pk=pk).first()
     if vehiculo is None:
         return _json({'error': 'No se encontró la solicitud'}, status=404)
     if vehiculo.bloqueado_para_cotizar:
@@ -249,7 +258,7 @@ def reactivar_placa(request):
     propietario. Queda en el historial del vehículo quién lo hizo y por qué."""
     if not request.user.has_perm('policies.change_vehiculo_estado'):
         return _json({'error': 'Tu perfil no puede cambiar el estado de un vehículo. Pídeselo a un administrador.'}, status=403)
-    vehiculo = Vehiculo.objects.filter(placa=(request.POST.get('placa') or '').strip().upper()).first()
+    vehiculo = limitar(Vehiculo.objects.filter(placa=(request.POST.get('placa') or '').strip().upper()), request.user).first()
     if vehiculo is None:
         return _json({'error': 'No se encontró la placa.'}, status=404)
     nota = (request.POST.get('nota') or '').strip()
@@ -267,7 +276,7 @@ def verificar_cotizacion(request):
     if request.method != 'POST':
         return _json({'error': 'Método no permitido'}, status=405)
     try:
-        cotizacion = Cotizacion.objects.get(pk=request.POST.get('cotizacion_id'))
+        cotizacion = limitar(Cotizacion.objects, request.user).get(pk=request.POST.get('cotizacion_id'))
     except (Cotizacion.DoesNotExist, ValueError, TypeError):
         return _json({'error': 'No se encontró la cotización'}, status=404)
     if cotizacion.estado_bot != 'esperando_confirmacion':
@@ -290,8 +299,10 @@ def reintentar_cotizacion(request):
     una cotización nueva para el mismo vehículo y lanza únicamente ese bot."""
     if request.method != 'POST':
         return _json({'error': 'Método no permitido'}, status=405)
+    if not request.user.has_perm('policies.add_vehiculo'):
+        return _json({'error': 'Tu perfil no puede reenviar solicitudes.'}, status=403)
     try:
-        original = Cotizacion.objects.select_related('aseguradora', 'vehiculo', 'tomador').get(pk=request.POST.get('cotizacion_id'))
+        original = limitar(Cotizacion.objects.select_related('aseguradora', 'vehiculo', 'tomador'), request.user).get(pk=request.POST.get('cotizacion_id'))
     except (Cotizacion.DoesNotExist, ValueError, TypeError):
         return _json({'error': 'No se encontró la cotización a reenviar'})
 
@@ -306,6 +317,8 @@ class SolicitudCotizacionCreateView(GroupPermissionMixin, TemplateView):
     permission_required = 'policies.add_vehiculo'
 
     def post(self, request, *args, **kwargs):
+        if not request.user.has_perm(self.permission_required):  # el mixin solo lo revisa al abrir la página
+            return _json({'error': 'Tu perfil no puede registrar solicitudes.'}, status=403)
         data = {}
         action = request.POST.get('action')
         try:
@@ -324,19 +337,26 @@ class SolicitudCotizacionCreateView(GroupPermissionMixin, TemplateView):
                         defaults_vehiculo['codigo_fasecolda'] = cd['codigo_fasecolda']
                         defaults_vehiculo['valor_comercial'] = cd['valor_comercial']
                     existente = Vehiculo.objects.select_related('tomador', 'zona_circulacion').filter(placa=cd['placa']).first()
-                    if existente and existente.bloqueado_para_cotizar:
+                    ajena = bool(existente) and not puede_ver(request.user, existente)
+                    if ajena and not (cd['es_cero_km'] and es_placa_provisional(cd['placa'])):
+                        return _json({'error': OCUPADA_PLACA})
+                    dueno = buscar_cliente_por_documento(normalizar_documento(cd['document_type'], cd['dni'])[0])
+                    if cliente_de_otro(request.user, dueno):
+                        return _json({'error': OCUPADA_CLIENTE})
+                    if existente and not ajena and existente.bloqueado_para_cotizar:
                         return HttpResponse(json.dumps({'error': aviso_estado(existente), 'estado_placa': _estado_placa(existente)}),
                                             content_type='application/json')
                     if cd['es_cero_km'] and existente and es_placa_provisional(cd['placa']):
                         # Una placa inventada (TL1234) no identifica al carro: si ya es de otro cliente, es OTRO carro.
-                        dueno = buscar_cliente_por_documento(normalizar_documento(cd['document_type'], cd['dni'])[0])
-                        if dueno is None or dueno.pk != existente.tomador_id:
+                        if ajena or dueno is None or dueno.pk != existente.tomador_id:
                             return _json({'error': f'La placa {cd["placa"]} ya se usó para el vehículo 0 km de otro cliente. Escribe otra '
                                                    f'para no mezclar las cotizaciones, por ejemplo {placa_provisional_libre()}.'})
                     with transaction.atomic():
                         client = get_or_update_client(cd, municipality=cd['zona_circulacion'])
                         defaults_vehiculo['tomador'] = client
                         otro_cliente = bool(existente and existente.tomador_id != client.pk)
+                        if existente is None or existente.responsable_id is None or otro_cliente:
+                            defaults_vehiculo['responsable'] = request.user
                         otro_carro = bool(existente and cd['es_cero_km'] and es_otro_codigo(existente.codigo_fasecolda, cd['codigo_fasecolda']))
                         if otro_cliente or otro_carro:  # lo del anterior no vale para esta solicitud
                             defaults_vehiculo['inicio_vigencia'] = None

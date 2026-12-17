@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from core.policies.choices import ERROR_BOT_TIPO
 from core.policies.models import Aseguradora, AseguradoraCredencial, Asesor, Cotizacion, Vehiculo
+from core.policies.services.alcance import limitar, ve_todas
 from core.policies.services.bots import BOTS_DISPONIBLES
 from core.policies.services.credenciales import faltantes
 from core.policies.services.proceso import resumen_por_vehiculo
@@ -74,7 +75,10 @@ def _meses_atras(hoy, n):
     return inicios[::-1]
 
 
-def datos_panel(dias=PERIODO_POR_DEFECTO):
+def datos_panel(dias, usuario):
+    """Indicadores del panel. Sin el permiso de ver las de todos, solo los de las solicitudes del usuario."""
+    todo = ve_todas(usuario)
+    cotizaciones_qs, vehiculos_qs = limitar(Cotizacion.objects.all(), usuario), limitar(Vehiculo.objects.all(), usuario)
     ahora = timezone.now().astimezone(TZ_NEGOCIO)
     hoy = ahora.date()
     dias = normalizar_periodo(dias)
@@ -83,7 +87,7 @@ def datos_panel(dias=PERIODO_POR_DEFECTO):
     ini_previo = _inicio_de_dia(desde - timedelta(days=dias))
 
     # --- Cotizaciones del período y del anterior (para las variaciones) ---
-    filas = list(Cotizacion.objects.filter(created_at__gte=ini_previo).values_list(
+    filas = list(cotizaciones_qs.filter(created_at__gte=ini_previo).values_list(
         'created_at', 'estado_bot', 'error_tipo', 'aseguradora__name', 'asesor__username', 'asesor__names', 'prima_total'))
     actual, previo = Counter(), Counter()
     por_dia = defaultdict(Counter)
@@ -106,7 +110,7 @@ def datos_panel(dias=PERIODO_POR_DEFECTO):
         if res == 'ok' and prima:
             primas[aseguradora].append(float(prima))
 
-    solicitudes = Vehiculo.objects.filter(created_at__gte=ini_previo).values_list('created_at', flat=True)
+    solicitudes = vehiculos_qs.filter(created_at__gte=ini_previo).values_list('created_at', flat=True)
     sol_actual = sum(1 for c in solicitudes if c.astimezone(TZ_NEGOCIO) >= ini)
     sol_previo = len(solicitudes) - sol_actual
 
@@ -128,11 +132,11 @@ def datos_panel(dias=PERIODO_POR_DEFECTO):
     primas_prom = sorted(((n, round(sum(v) / len(v))) for n, v in primas.items()), key=lambda x: x[1])
     inicios_mes = _meses_atras(hoy, 6)
     sol_mes = Counter()
-    for c in Vehiculo.objects.filter(created_at__gte=_inicio_de_dia(inicios_mes[0])).values_list('created_at', flat=True):
+    for c in vehiculos_qs.filter(created_at__gte=_inicio_de_dia(inicios_mes[0])).values_list('created_at', flat=True):
         c = c.astimezone(TZ_NEGOCIO)
         sol_mes[(c.year, c.month)] += 1
     ok_mes = Counter()
-    for c in Cotizacion.objects.filter(created_at__gte=_inicio_de_dia(inicios_mes[0]), estado_bot='completado').values_list('created_at', flat=True):
+    for c in cotizaciones_qs.filter(created_at__gte=_inicio_de_dia(inicios_mes[0]), estado_bot='completado').values_list('created_at', flat=True):
         c = c.astimezone(TZ_NEGOCIO)
         ok_mes[(c.year, c.month)] += 1
     serie_meses = {
@@ -146,13 +150,13 @@ def datos_panel(dias=PERIODO_POR_DEFECTO):
     # --- Qué requiere atención ---
     claves = list(AseguradoraCredencial.objects.filter(is_active=True, requiere_cambio_clave=True)
                   .values_list('aseguradora__name', flat=True).distinct())
-    esperando = Cotizacion.objects.filter(estado_bot='esperando_confirmacion').count()
+    esperando = cotizaciones_qs.filter(estado_bot='esperando_confirmacion').count()
     con_bot = [a for a in Aseguradora.objects.filter(is_active=True) if a.name in BOTS_DISPONIBLES]
     incompletas = [{'nombre': a.name, 'faltan': faltantes(a)} for a in con_bot if faltantes(a)]
     atencion = len(claves) + (1 if esperando else 0) + len(incompletas)
 
     # --- Últimas solicitudes con su avance ---
-    ultimas_v = list(Vehiculo.objects.select_related('tomador').order_by('-created_at')[:8])
+    ultimas_v = list(vehiculos_qs.select_related('tomador').order_by('-created_at')[:8])
     avance = resumen_por_vehiculo(ultimas_v) if ultimas_v else {}
     ultimas = [{
         'id': v.pk, 'placa': v.placa, 'tomador': v.tomador.names, 'cero_km': v.es_cero_km,
@@ -173,8 +177,8 @@ def datos_panel(dias=PERIODO_POR_DEFECTO):
             'atencion': atencion,
         },
         'resumen': {
-            'vehiculos': Vehiculo.objects.count(),
-            'clientes': Client.objects.count(),
+            'vehiculos': vehiculos_qs.count(),
+            'clientes': Client.objects.count() if todo else vehiculos_qs.order_by().values('tomador').distinct().count(),
             'asesores': Asesor.objects.filter(is_active=True).count(),
             'aseguradoras_bot': len(con_bot), 'aseguradoras_bot_total': len(BOTS_DISPONIBLES),
             'prima_promedio': round(sum(primas_todas) / len(primas_todas)) if primas_todas else None,
@@ -204,7 +208,7 @@ def datos_panel(dias=PERIODO_POR_DEFECTO):
 DIAS_SIN_DECISION = 7
 
 
-def datos_seguimiento(dias=PERIODO_POR_DEFECTO):
+def datos_seguimiento(dias, usuario):
     """Indicadores de negocio del panel: renovaciones, cuotas, clientes sin decisión, conversión y comisiones pendientes."""
     from django.db.models import Count, Q, Sum
 
@@ -215,24 +219,26 @@ def datos_seguimiento(dias=PERIODO_POR_DEFECTO):
     hoy = timezone.now().astimezone(TZ_NEGOCIO).date()
     dias = normalizar_periodo(dias)
     desde = hoy - timedelta(days=dias - 1)
-    activas = Poliza.objects.filter(estado='generada')
+    activas = limitar(Poliza.objects.filter(estado='generada'), usuario)
+    vehiculos_qs = limitar(Vehiculo.objects.all(), usuario)
+    cuotas_qs = limitar(CuotaPoliza.objects.all(), usuario, 'poliza__vehiculo__responsable')
 
     renovar = list(activas.filter(fecha_renovacion__gte=hoy, fecha_renovacion__lte=hoy + timedelta(days=DIAS_AVISO_RENOVACION))
                    .select_related('vehiculo', 'tomador', 'aseguradora').order_by('fecha_renovacion'))
-    cuotas_vencidas = CuotaPoliza.objects.filter(poliza__estado='generada', pagada=False, fecha__lt=hoy)
-    cuotas_semana = list(CuotaPoliza.objects.filter(poliza__estado='generada', pagada=False, fecha__gte=hoy, fecha__lte=hoy + timedelta(days=7))
+    cuotas_vencidas = cuotas_qs.filter(poliza__estado='generada', pagada=False, fecha__lt=hoy)
+    cuotas_semana = list(cuotas_qs.filter(poliza__estado='generada', pagada=False, fecha__gte=hoy, fecha__lte=hoy + timedelta(days=7))
                          .select_related('poliza__vehiculo', 'poliza__tomador', 'poliza__aseguradora').order_by('fecha'))
 
-    vehiculos = list(Vehiculo.objects.select_related('tomador'))
+    vehiculos = list(vehiculos_qs.select_related('tomador'))
     etapas = etapas_por_vehiculo(vehiculos, hoy=hoy)
     esperando = [(v, etapas[v.pk]) for v in vehiculos if etapas[v.pk]['id'] == 'esperando']
     esperando.sort(key=lambda x: -(x[1]['dias'] or 0))
     viejos = [x for x in esperando if (x[1]['dias'] or 0) >= DIAS_SIN_DECISION]
 
     # Conversión del período: de los vehículos cotizados, cuántos tomaron póliza (registrada en el sistema en el período).
-    cotizados = (Cotizacion.objects.filter(created_at__gte=_inicio_de_dia(desde)).values('vehiculo_id').distinct().count())
-    tomadas = Poliza.objects.filter(origen='sistema', created_at__gte=_inicio_de_dia(desde)).values('vehiculo_id').distinct().count()
-    no_compraron = Vehiculo.objects.filter(no_compro_fecha__gte=desde).count()
+    cotizados = (limitar(Cotizacion.objects, usuario).filter(created_at__gte=_inicio_de_dia(desde)).values('vehiculo_id').distinct().count())
+    tomadas = limitar(Poliza.objects, usuario).filter(origen='sistema', created_at__gte=_inicio_de_dia(desde)).values('vehiculo_id').distinct().count()
+    no_compraron = vehiculos_qs.filter(no_compro_fecha__gte=desde).count()
 
     comision = activas.filter(estado_comision='cartera').aggregate(n=Count('id'), total=Sum('valor_comision'))
     return {

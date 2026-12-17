@@ -20,6 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from core.policies.models import Vehiculo
+from core.policies.services.alcance import limitar, ve_todas
 from core.policies.services.polizas import DIAS_AVISO_RENOVACION
 
 DIAS_SIN_DECISION = 7       # desde cuántos días esperando se resalta una solicitud
@@ -48,10 +49,10 @@ def _cuando(dias, fecha=None):
     return f'en {dias} días'
 
 
-def _polizas_y_decisiones(hoy):
+def _polizas_y_decisiones(hoy, usuario):
     from core.policies.services.etapas import etapas_por_vehiculo
 
-    vehiculos = list(Vehiculo.objects.filter(is_active=True).select_related('tomador'))
+    vehiculos = list(limitar(Vehiculo.objects.filter(is_active=True), usuario).select_related('tomador'))
     etapas = etapas_por_vehiculo(vehiculos, hoy=hoy) if vehiculos else {}
     lista = reverse('vehiculo_list')
     resultado = {}
@@ -138,9 +139,9 @@ def _cumpleanos(hoy):
             'url': f'{url}?buscar={hoy_cumplen[0].dni}' if len(hoy_cumplen) == 1 else url}
 
 
-def _soat(hoy, url_lista):
-    vehiculos = list(Vehiculo.objects.filter(is_active=True, estado='activo', soat_vencimiento__gte=hoy,
-                                             soat_vencimiento__lte=hoy + timedelta(days=DIAS_AVISO_SOAT))
+def _soat(hoy, url_lista, usuario):
+    vehiculos = list(limitar(Vehiculo.objects.filter(is_active=True, estado='activo', soat_vencimiento__gte=hoy,
+                                                     soat_vencimiento__lte=hoy + timedelta(days=DIAS_AVISO_SOAT)), usuario)
                      .select_related('tomador').order_by('soat_vencimiento'))
     if not vehiculos:
         return None
@@ -155,21 +156,23 @@ def _soat(hoy, url_lista):
             'detalle': detalle, 'hora': f'vence {cuando}', 'url': f'{url_lista}?buscar={v.placa}' if len(vehiculos) == 1 else url_lista}
 
 
-def _calcular(schema_name, hoy):
-    clave = f'notificaciones:{schema_name}:{hoy.isoformat()}'
+def _calcular(schema_name, hoy, usuario):
+    # Quien ve todo comparte el cálculo; quien solo ve lo suyo tiene el propio (nunca el de otro).
+    de_quien = 'todas' if ve_todas(usuario) else f'u{usuario.pk}'
+    clave = f'notificaciones:{schema_name}:{hoy.isoformat()}:{de_quien}'
     datos = cache.get(clave)
     if datos is None:
-        datos = _polizas_y_decisiones(hoy)
+        datos = _polizas_y_decisiones(hoy, usuario)
         datos['cumpleanos'] = _cumpleanos(hoy)
-        datos['soat_solicitudes'] = _soat(hoy, reverse('vehiculo_list'))
-        datos['soat_registrados'] = _soat(hoy, reverse('vehiculo_registrado_list'))
+        datos['soat_solicitudes'] = _soat(hoy, reverse('vehiculo_list'), usuario)
+        datos['soat_registrados'] = _soat(hoy, reverse('vehiculo_registrado_list'), usuario)
         cache.set(clave, datos, SEGUNDOS_CACHE)
     return datos
 
 
 def notificaciones_de(usuario, schema_name):
     """Las notificaciones que le tocan a este usuario según sus permisos, en orden (máximo 4)."""
-    datos = _calcular(schema_name, timezone.now().astimezone(TZ_NEGOCIO).date())
+    datos = _calcular(schema_name, timezone.now().astimezone(TZ_NEGOCIO).date(), usuario)
     lista = []
     if usuario.has_perm('policies.view_vehiculo'):
         lista += [datos.get('renovar'), datos.get('esperando')]

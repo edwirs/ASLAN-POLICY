@@ -66,6 +66,8 @@ PERMISSIONS = {
         ('add_valor_externo', 'Registrar valores de aseguradoras sin bot'),
         ('use_asistente', 'Usar el asistente Aslani (chat de consultas)'),
         ('change_vehiculo_estado', 'Cambiar el estado de un vehículo (vendido, siniestrado…) y reactivarlo para cotizar'),
+        ('view_todas_solicitudes', 'Ver las solicitudes de todos los usuarios (sin este permiso, solo las propias)'),
+        ('change_responsable', 'Cambiar el responsable de una solicitud (pasarla a otro usuario)'),
     ],
     'policies.Poliza': crud('poliza', 'pólizas'),
 
@@ -168,8 +170,8 @@ MENU = (
         Item('quote_new', 'Nueva solicitud', 'solicitud_cotizacion_create', 'policies.add_vehiculo', icon='fa-solid fa-circle-plus',
              modulo='cotizador'),
         Item('quote_list', 'Solicitudes registradas', 'vehiculo_list', 'policies.view_vehiculo',
-             q('policies', 'view_vehiculo', 'add_vehiculo', 'view_comparativo', 'add_valor_externo', 'use_asistente',
-               'send_cotizacion_correo'), icon='fa-solid fa-list-check', modulo='cotizador'),
+             q('policies', 'view_vehiculo', 'add_vehiculo', 'view_todas_solicitudes', 'change_responsable', 'view_comparativo',
+               'add_valor_externo', 'use_asistente', 'send_cotizacion_correo'), icon='fa-solid fa-list-check', modulo='cotizador'),
         Item('email_tracking', 'Seguimiento de correos', 'correo_seguimiento', 'policies.view_correoenviado',
              q('policies', 'view_correoenviado', 'cancel_correoenviado', 'send_correoenviado_ahora', 'change_correoenviado',
                'reprogram_correoenviado', 'retry_correoenviado', 'resend_correoenviado'), icon='fa-solid fa-envelope-circle-check', modulo='cotizador'),
@@ -248,11 +250,11 @@ READONLY_ROLE_NAME = 'Solo lectura'
 
 
 def readonly_permissions():
-    """Permisos del rol "Solo lectura": solo entrar a ver los módulos, ninguna acción."""
-    return sorted(
+    """Permisos del rol "Solo lectura": solo entrar a ver los módulos (lo de todos los usuarios), ninguna acción."""
+    return sorted({'policies.view_todas_solicitudes'} | {
         i.view_perm for i in iter_items()
         if i.view_perm and i.perms and i.key not in READONLY_EXCLUDE
-    )
+    })
 
 
 def permission_labels():
