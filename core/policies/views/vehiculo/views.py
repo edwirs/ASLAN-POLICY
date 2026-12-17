@@ -1,7 +1,7 @@
 import json
 from datetime import date
 
-from django.db.models import Max
+from django.db.models import F, Max
 from django.http import HttpResponse
 from django.urls import reverse, reverse_lazy
 from django.utils.decorators import method_decorator
@@ -15,7 +15,8 @@ from core.policies.services.bots import BOTS_DISPONIBLES
 from core.policies.services.comparativo import aseguradoras_sin_bot, inicio_automatico
 from core.policies.services.etapas import ETAPAS, etapa_de, etapas_por_vehiculo
 from core.policies.services.polizas import registrar_evento
-from core.policies.services.proceso import EN_CURSO, PLANES_A_MANO, resumen_por_vehiculo
+from core.policies.services.proceso import EN_CURSO, PLANES_A_MANO, avisos_asegurado, marcas_actual, resumen_por_vehiculo
+from core.policies.services.solicitud_actual import de_la_solicitud_actual
 from core.security.mixins import GroupPermissionMixin
 
 MODULE_NAME = 'Cotizador'
@@ -70,19 +71,21 @@ class VehiculoListView(GroupPermissionMixin, TemplateView):
                 sin_bot = aseguradoras_sin_bot()
                 activas = list(Aseguradora.objects.filter(is_active=True).order_by('name'))
                 # Cualquier cotización completada cuenta como valor del bot (el comparativo usa la más reciente que lo trajo).
-                con_valor_bot = set(Cotizacion.objects.filter(vehiculo__in=vehiculos, estado_bot='completado')
+                con_valor_bot = set(de_la_solicitud_actual(Cotizacion.objects.filter(vehiculo__in=vehiculos, estado_bot='completado'))
                                     .values_list('vehiculo_id', 'aseguradora_id').distinct())
                 con_bot = {a.name: a.pk for a in Aseguradora.objects.filter(is_active=True, name__in=list(BOTS_DISPONIBLES))}
                 # «Sin condiciones» registrado a mano cuenta como respondida (no se vuelve a pedir), pero no como valor.
                 registradas, con_valor_manual = {}, set()
-                for vehiculo_id, aseguradora_id, sin_cond in (ValorExterno.objects.filter(vehiculo__in=vehiculos)
+                for vehiculo_id, aseguradora_id, sin_cond in (de_la_solicitud_actual(ValorExterno.objects.filter(vehiculo__in=vehiculos))
                                                               .values_list('vehiculo_id', 'aseguradora_id', 'sin_condiciones').distinct()):
                     registradas.setdefault(vehiculo_id, set()).add(aseguradora_id)
                     if not sin_cond:
                         con_valor_manual.add(vehiculo_id)
+                avisadas = avisos_asegurado(vehiculos)  # el portal ya dijo con quién está asegurado: no se puede marcar otra
+                marcadas = marcas_actual(vehiculos, avisadas)  # o ya la marcó un asesor: tampoco se puede marcar otra
                 etapas = etapas_por_vehiculo(vehiculos)
                 # Con póliza vigente el inicio de la nueva vigencia sale solo; sin ella la modal lo pide (solicitud nueva).
-                fin_poliza = dict(Poliza.objects.filter(vehiculo__in=vehiculos, estado='generada').values('vehiculo_id')
+                fin_poliza = dict(Poliza.objects.filter(vehiculo__in=vehiculos, estado='generada', tomador=F('vehiculo__tomador')).values('vehiculo_id')
                                   .annotate(fin=Max('fecha_renovacion')).values_list('vehiculo_id', 'fin'))
                 for vehiculo in vehiculos:
                     item = _fila(vehiculo)
@@ -95,9 +98,13 @@ class VehiculoListView(GroupPermissionMixin, TemplateView):
                     completadas = {d['aseguradora'] for d in resumenes[vehiculo.pk]['detalle'] if d['estado_bot'] == 'completado'}
                     trabajando = {d['aseguradora'] for d in resumenes[vehiculo.pk]['detalle'] if d['estado_bot'] in EN_CURSO}
                     manuales = registradas.get(vehiculo.pk, set())
+                    item['aseguradora_avisada'] = avisadas.get(vehiculo.pk)
+                    item['aseguradora_marcada'] = marcadas.get(vehiculo.pk)
+                    actual = item['aseguradora_avisada'] or item['aseguradora_marcada']
                     item['externas_faltantes'] = [
                         {'id': a.pk, 'nombre': a.name} for a in activas
-                        if a.pk not in manuales and (vehiculo.pk, a.pk) not in con_valor_bot and a.name not in trabajando]
+                        if a.pk not in manuales and (vehiculo.pk, a.pk) not in con_valor_bot and a.name not in trabajando
+                        and a.name != actual]  # la actual no se vuelve a pedir
                     item['valor_manual_ids'] = [a.pk for a in sin_bot] + [pk for nombre, pk in con_bot.items() if nombre not in completadas]
                     data.append(item)
             elif action in ('no_compro', 'deshacer_no_compro'):

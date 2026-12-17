@@ -543,6 +543,7 @@ class EquidadBot(RegistroErrorMixin):
                 self._fijar_modelo(modelo)
             if descripcion.strip():
                 v.referencia = descripcion.strip()
+            self._exigir_fasecolda(codigo)
             if codigo.strip() and not v.codigo_fasecolda:
                 v.codigo_fasecolda = codigo.strip()
             if uso in ('particular', 'publico'):

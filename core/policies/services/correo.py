@@ -577,6 +577,9 @@ def armar(plantilla, vehiculo, usuario, para_envio=False):
         avisos.append('El cliente no tiene correo registrado: escríbalo en «Para».')
     if not filas:
         avisos.append('El comparativo todavía no tiene valores de aseguradoras.')
+    anteriores = list(dict.fromkeys(f['aseguradora'] for f in filas if f['anterior']))
+    if anteriores:
+        avisos.append(f'Hay valores de una cotización anterior ({", ".join(anteriores)}): confirme que sigan vigentes antes de enviar.')
     cotizaciones = cotizaciones_a_adjuntar(filas, vehiculo.placa, actual)
     faltan = [c['aseguradora'] for c in cotizaciones if not c['tiene_pdf'] and not c['renovacion']]
     if faltan:
@@ -604,6 +607,7 @@ def armar(plantilla, vehiculo, usuario, para_envio=False):
         'cotizaciones': cotizaciones,
         'actual': actual,  # aseguradora actual del vehículo (nombre) y si la indicó el asesor
         'actual_manual': resultado.get('actual_manual', False),
+        'actual_portal': resultado.get('actual_portal'),  # la avisó su portal: no se puede cambiar
     }
 
 

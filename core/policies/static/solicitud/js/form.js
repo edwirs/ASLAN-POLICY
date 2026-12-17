@@ -589,7 +589,7 @@ $(function () {
             success: function (response) {
                 var cotizaciones = (response.cotizaciones || []).sort(function (a, b) { return a.id - b.id; });
                 $resultados.removeClass('d-none').css('display', 'block');
-                ProcesoCotizacion.render($resultados.addClass('pc-lista'), cotizaciones);
+                ProcesoCotizacion.render($resultados.addClass('pc-lista'), cotizaciones, response.reenvio);
                 if (ProcesoCotizacion.todasTerminaron(cotizaciones) && cotizaciones.length === idsCotizaciones.length) {
                     clearInterval(pollCotizaciones);
                     $('#quoteBotLoading').css('display', 'none');
@@ -609,6 +609,16 @@ $(function () {
 
     // Valor cotizado a mano: se vuelve a pintar el estado para que la tarjeta lo muestre.
     $(document).on('valorManual:guardado', function () { consultarEstado(); });
+
+    // «Completar datos y reenviar»: cada cotización fallida se reemplaza por la nueva y se sigue el avance.
+    $(document).on('reenvioTotal:enviado', function (e, nuevas) {
+        nuevas.forEach(function (n) {
+            idsCotizaciones = idsCotizaciones.map(function (id) { return id === n.anterior ? n.id : id; });
+            if (idsCotizaciones.indexOf(n.id) === -1) { idsCotizaciones.push(n.id); }
+        });
+        $('#quoteBotLoading').css('display', 'block');
+        monitorearCotizaciones();
+    });
 
     // Reenviar la solicitud SOLO a la aseguradora cuya tarjeta falló.
     $resultados.on('click', '.pc-reintentar', function () {

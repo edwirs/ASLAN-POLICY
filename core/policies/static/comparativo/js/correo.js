@@ -52,9 +52,10 @@ var correoCotizacion = (function () {
         a = a || {aseguradoras: []};
         var $sel = $('#pcActual').empty().append($('<option>').val('').text('No se sabe / según los portales'));
         a.aseguradoras.forEach(function (x) { $sel.append($('<option>').val(x.id).text(x.nombre)); });
-        $sel.val(a.id ? String(a.id) : '');
+        $sel.val(a.id ? String(a.id) : '').prop('disabled', !!a.portal);
         $('#pcActualNota').text(!a.nombre ? 'Si el cliente tiene póliza vigente, elija con qué aseguradora para adjuntar su renovación.'
-            : a.manual ? 'Indicada por un asesor.' : 'Según el portal de la aseguradora o la póliza registrada.');
+            : a.portal ? 'La avisó su portal. Un vehículo solo puede tener una aseguradora activa, por eso no se puede cambiar.'
+            : a.manual ? 'Indicada por un asesor.' : 'Según la póliza registrada.');
     }
 
     // Últimos correos de la placa: enviados, con error, cancelados y los programados (que se pueden cancelar).

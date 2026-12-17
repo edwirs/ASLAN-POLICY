@@ -14,7 +14,8 @@ from django.views.generic import TemplateView, View
 from core.policies.models import Aseguradora, CorreoEnviado, Cotizacion, PlantillaCorreo, ValorExterno, Vehiculo
 from core.policies.services import correo, horario_habil
 from core.policies.services.polizas import registrar_evento
-from core.policies.services.proceso import PLANES_A_MANO
+from core.policies.services.proceso import PLANES_A_MANO, aseguradora_actual, aviso_asegurado
+from core.policies.services.solicitud_actual import de_la_solicitud_actual
 from core.pos.models import Company
 from core.policies.services.bots import BOTS_DISPONIBLES
 from core.policies.services.comparativo import (aseguradoras_valor_manual, construir, dinero, indicadores, inicio_vigencia,
@@ -54,6 +55,7 @@ class ComparativoView(StrictPermissionMixin, TemplateView):
             'sin_valor_otros': [s for s in resultado['sin_valor'] if s not in resultado['sin_condiciones']],
             'aseguradora_actual': resultado['actual'],
             'aseguradora_actual_manual': resultado.get('actual_manual', False),
+            'aseguradora_actual_portal': resultado['actual_portal'] or '',
             'mas_barata': filas[0] if filas else None,
             'puede_registrar_valores': self.request.user.has_perm('policies.add_valor_externo'),
             # (aseguradora, tiene bot, planes «Elite|Integral» si se registran dos valores: Seguros del Estado y AXA)
@@ -69,7 +71,7 @@ class ComparativoView(StrictPermissionMixin, TemplateView):
             'inicio': inicio_vigencia(vehiculo),
             'pendientes_valor_json': json.dumps(pendientes_de_valor(vehiculo, resultado)).replace('<', '\\u003c'),
             'soat_url': reverse('vehiculo_comparativo_soat', args=[vehiculo.pk]),
-            'poliza_vigente': vehiculo.polizas.filter(estado='generada', fecha_renovacion__gte=timezone.localdate())
+            'poliza_vigente': vehiculo.polizas.filter(tomador=vehiculo.tomador_id, estado='generada', fecha_renovacion__gte=timezone.localdate())
                                             .select_related('aseguradora').order_by('-fecha_renovacion').first(),
         })
         return context
@@ -141,15 +143,30 @@ def _leer_valor(texto):
     return valor if 0 < valor <= VALOR_MAXIMO else None
 
 
+def _ya_avisada(nombre):
+    return (f'El portal de {nombre} avisó que el vehículo ya está asegurado con ella, y solo puede tener una aseguradora '
+            'activa: no se puede marcar otra como la actual.')
+
+
 class ComparativoValoresView(StrictPermissionMixin, View):
     """Registra los valores finales de aseguradoras sin bot para el vehículo.
 
     Recibe `valores` = JSON [{"aseguradora": id, "valor": "1234567"}, ...]. Se valida todo antes de
-    guardar nada: si una fila falla no se registra ninguna."""
+    guardar nada: si una fila falla no se registra ninguna. Las de dos planes (Seguros del Estado Elite/Integral, AXA
+    Plus/VIP) llevan `valor`, `valor_2` o los dos. En vez de valor una fila puede traer `sin_condiciones`, o `actual`: el
+    vehículo ya está asegurado con ella, así que no lleva valor y queda como la aseguradora actual del vehículo (no se
+    puede si el portal de una aseguradora ya avisó que está asegurado con ella o si ya hay otra marcada).
+    `action=quitar_actual` quita esa marca."""
     permission_required = 'policies.add_valor_externo'
 
     def post(self, request, pk):
-        vehiculo = get_object_or_404(Vehiculo, pk=pk)
+        vehiculo = get_object_or_404(Vehiculo.objects.select_related('aseguradora_actual'), pk=pk)
+        if request.POST.get('action') == 'quitar_actual':
+            if vehiculo.aseguradora_actual_id:
+                registrar_evento(vehiculo, 'valor', f'{vehiculo.aseguradora_actual.name}: aseguradora actual', 'Marca quitada',
+                                 'Aseguradora actual quitada en el comparativo', request.user)
+                self._marcar_actual(vehiculo, None)
+            return JsonResponse({'ok': True})
         try:
             filas = json.loads(request.POST.get('valores', '[]'))
         except ValueError:
@@ -158,7 +175,7 @@ class ComparativoValoresView(StrictPermissionMixin, View):
             return JsonResponse({'error': 'Agrega al menos una aseguradora con su valor'}, status=400)
 
         permitidas = {a.pk: a for a in aseguradoras_valor_manual(vehiculo)}
-        nuevos, vistas = [], set()
+        nuevos, vistas, actual, desmarcar = [], set(), None, False
         for numero, fila in enumerate(filas, start=1):
             try:
                 aseguradora_id = int(fila.get('aseguradora'))
@@ -170,13 +187,25 @@ class ComparativoValoresView(StrictPermissionMixin, View):
             if aseguradora_id in vistas:
                 return JsonResponse({'error': f'{aseguradora.name} está repetida: registra un solo valor por aseguradora'}, status=400)
             vistas.add(aseguradora_id)
+            if fila.get('actual') in (True, 'true', '1', 1):
+                if actual is not None:
+                    return JsonResponse({'error': f'Solo una puede ser la aseguradora actual: marcó {actual.name} y {aseguradora.name}'}, status=400)
+                actual = aseguradora
+                continue
+            if 'actual' in fila and vehiculo.aseguradora_actual_id == aseguradora_id:
+                desmarcar = True  # «Ver proceso»: se desmarcó la casilla y se registró otra cosa
             if fila.get('sin_condiciones') in (True, 'true', '1', 1):
                 # Entró al portal y la aseguradora no cotizó (no tiene condiciones): se registra sin valor.
                 nuevos.append(ValorExterno(vehiculo=vehiculo, aseguradora=aseguradora, valor=None, sin_condiciones=True,
                                            asesor=request.user))
                 continue
-            valor = _leer_valor(fila.get('valor'))
-            if valor is None:
+            planes = PLANES_A_MANO.get(aseguradora.name)
+            # Con dos planes basta uno: puede venir solo el segundo (Integral / VIP).
+            solo_segundo = bool(planes) and not str(fila.get('valor') or '').strip() and bool(str(fila.get('valor_2') or '').strip())
+            valor = None if solo_segundo else _leer_valor(fila.get('valor'))
+            if valor is None and not solo_segundo:
+                if planes and not str(fila.get('valor') or '').strip():
+                    return JsonResponse({'error': f'{aseguradora.name}: escribe el valor {planes[0]}, el {planes[1]} o los dos'}, status=400)
                 return JsonResponse({'error': f'{aseguradora.name}: el valor debe ser un número mayor que cero'}, status=400)
             valor_2 = None
             if str(fila.get('valor_2') or '').strip():  # opcional: segundo valor al cotizar a mano (Integral en SdE, VIP en AXA)
@@ -186,9 +215,30 @@ class ComparativoValoresView(StrictPermissionMixin, View):
             nuevos.append(ValorExterno(vehiculo=vehiculo, aseguradora=aseguradora, valor=valor, valor_2=valor_2,
                                        asesor=request.user))
 
+        if actual is not None:
+            avisada, marcada = aseguradora_actual(vehiculo)
+            if avisada:
+                return JsonResponse({'error': _ya_avisada(avisada)}, status=400)
+            if marcada and marcada != actual.name:
+                return JsonResponse({'error': f'{marcada} ya está marcada como la aseguradora actual y solo puede haber una. '
+                                              'Para cambiarla, quítala primero con la ✕ del comparativo.'}, status=400)
         with transaction.atomic():
             ValorExterno.objects.bulk_create(nuevos)
+            if actual is not None:
+                # Si tenía un valor a mano deja de competir: el vehículo ya está asegurado con ella.
+                de_la_solicitud_actual(ValorExterno.objects.filter(vehiculo=vehiculo, aseguradora=actual)).delete()
+                registrar_evento(vehiculo, 'valor', '', f'{actual.name}: aseguradora actual del vehículo',
+                                 'Marcada por el asesor, sin valor en el comparativo', request.user)
+                self._marcar_actual(vehiculo, actual)
+            elif desmarcar:
+                self._marcar_actual(vehiculo, None)
         return JsonResponse({'url': reverse('vehiculo_comparativo', args=[vehiculo.pk])})
+
+    @staticmethod
+    def _marcar_actual(vehiculo, aseguradora):
+        vehiculo.aseguradora_actual = aseguradora
+        vehiculo.aseguradora_actual_en = timezone.now() if aseguradora else None
+        vehiculo.save(update_fields=['aseguradora_actual', 'aseguradora_actual_en'])
 
 
 class ComparativoSoatView(StrictPermissionMixin, View):
@@ -257,14 +307,17 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
                 for c in correo.cotizaciones_a_adjuntar(resultado['filas'], vehiculo.placa, resultado['actual'])]
 
     @staticmethod
-    def _actual(nombre, manual):
+    def _actual(nombre, manual, portal=None):
         aseguradoras = list(Aseguradora.objects.filter(is_active=True).order_by('name').values('id', 'name'))
-        return {'nombre': nombre or '', 'manual': bool(manual),
+        return {'nombre': nombre or '', 'manual': bool(manual), 'portal': bool(portal),
                 'id': next((a['id'] for a in aseguradoras if a['name'] == nombre), None),
                 'aseguradoras': [{'id': a['id'], 'nombre': a['name']} for a in aseguradoras]}
 
     def _guardar_actual(self, request, vehiculo):
         """El asesor indica la aseguradora actual (o la quita: vuelve a valer lo que digan los portales y las pólizas)."""
+        avisada = aviso_asegurado(vehiculo)
+        if avisada:
+            return JsonResponse({'error': _ya_avisada(avisada)}, status=400)
         valor = request.POST.get('aseguradora_id') or ''
         aseguradora = None
         if valor:
@@ -277,7 +330,7 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
         resultado = construir(vehiculo)
         cotizaciones = correo.cotizaciones_a_adjuntar(resultado['filas'], vehiculo.placa, resultado['actual'])
         return JsonResponse({'ok': True, 'cotizaciones': [{k: v for k, v in c.items() if k != 'documento'} for c in cotizaciones],
-                             'actual': self._actual(resultado['actual'], resultado.get('actual_manual'))})
+                             'actual': self._actual(resultado['actual'], resultado.get('actual_manual'), resultado['actual_portal'])})
 
     def get(self, request, pk):
         if request.GET.get('cotizacion_pdf') or request.GET.get('portal_pdf'):
@@ -317,7 +370,7 @@ class ComparativoCorreoView(StrictPermissionMixin, View):
             'adjunto': armado['adjunto'],
             'cotizaciones': [{k: v for k, v in c.items() if k != 'documento'} for c in armado['cotizaciones']],
             # Selector «Aseguradora actual del vehículo»: habilita adjuntar el PDF de su renovación.
-            'actual': self._actual(armado['actual'], armado['actual_manual']),
+            'actual': self._actual(armado['actual'], armado['actual_manual'], armado['actual_portal']),
             'pdf_url': reverse('vehiculo_comparativo_pdf', args=[vehiculo.pk]) + solo,
             'puede_enviar': bool(plantilla.cuenta and plantilla.cuenta.is_active and plantilla.cuenta.clave),
             'enviados': enviados,
@@ -458,34 +511,36 @@ class ComparativoValorManualView(StrictPermissionMixin, View):
         if actual is None:
             return JsonResponse({'error': 'Ese valor ya no existe: recargue el comparativo.'}, status=404)
         aseguradora = actual.aseguradora
-        anterior = 'Sin condiciones' if actual.sin_condiciones else dinero(actual.valor)
         accion = request.POST.get('action')
         # Seguros del Estado / AXA: la fila «Integral» / «VIP» es el segundo valor (`valor_2`) del mismo registro.
         planes = PLANES_A_MANO.get(aseguradora.name)
         segundo = request.POST.get('campo') == 'valor_2' and bool(planes) and actual.valor_2 is not None
         nombre = f'{aseguradora.name} {planes[1 if segundo else 0]}' if planes and not actual.sin_condiciones else aseguradora.name
-        if segundo:
-            anterior = dinero(actual.valor_2)
+        valor_fila = actual.valor_2 if segundo else actual.valor
+        if valor_fila is None and not actual.sin_condiciones:
+            return JsonResponse({'error': 'Ese valor ya no existe: recargue el comparativo.'}, status=404)
+        anterior = 'Sin condiciones' if actual.sin_condiciones else dinero(valor_fila)
         if accion == 'editar':
             valor = _leer_valor(request.POST.get('valor'))
             if valor is None:
                 return JsonResponse({'error': 'El valor debe ser un número mayor que cero.'}, status=400)
-            if valor == (actual.valor_2 if segundo else actual.valor):
+            if valor == valor_fila:
                 return JsonResponse({'ok': True})
             ValorExterno.objects.create(vehiculo=vehiculo, aseguradora=aseguradora,
                                         valor=actual.valor if segundo else valor, valor_2=valor if segundo else actual.valor_2,
                                         asesor=request.user, documento=actual.documento.name or None)
             registrar_evento(vehiculo, 'valor', f'{nombre}: {anterior}', f'{nombre}: {dinero(valor)}',
                              'Valor manual corregido en el comparativo', request.user)
-        elif accion == 'eliminar' and segundo:
-            # Quitar solo el segundo plan (Integral / VIP): queda el primero (registro nuevo, el anterior es historial).
-            ValorExterno.objects.create(vehiculo=vehiculo, aseguradora=aseguradora, valor=actual.valor, valor_2=None,
+        elif accion == 'eliminar' and planes and (actual.valor if segundo else actual.valor_2):
+            # Quitar solo un plan (Elite o Integral, Plus o VIP): queda el otro (registro nuevo, el anterior es historial).
+            ValorExterno.objects.create(vehiculo=vehiculo, aseguradora=aseguradora, valor=actual.valor if segundo else None,
+                                        valor_2=None if segundo else actual.valor_2,
                                         asesor=request.user, documento=actual.documento.name or None)
             registrar_evento(vehiculo, 'valor', f'{nombre}: {anterior}', 'Eliminado',
                              'Valor manual eliminado del comparativo', request.user)
         elif accion == 'eliminar':
             with transaction.atomic():
-                ValorExterno.objects.filter(vehiculo=vehiculo, aseguradora=aseguradora).delete()
+                de_la_solicitud_actual(ValorExterno.objects.filter(vehiculo=vehiculo, aseguradora=aseguradora)).delete()
                 registrar_evento(vehiculo, 'valor', f'{nombre}: {anterior}', 'Eliminado',
                                  'Valor manual eliminado del comparativo', request.user)
         else:

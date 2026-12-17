@@ -11,9 +11,12 @@ from core.policies.forms import SolicitudCotizacionForm
 from core.policies.models import Aseguradora, AseguradoraCredencial, Cotizacion, TipoPoliza, Vehiculo
 from core.policies.services.bots import BOTS_DISPONIBLES
 from core.policies.services.bots.runner import lanzar_bot_en_segundo_plano
-from core.policies.services.clientes import cliente_por_documento_escrito, get_or_update_client
+from core.policies.services.clientes import (buscar_cliente_por_documento, cliente_por_documento_escrito, get_or_update_client,
+                                             normalizar_documento)
 from core.policies.services.polizas import aviso_estado, cambiar_estado, registrar_evento
-from core.policies.services.reenvio import reenviar
+from core.policies.services.reenvio import (DatosVehiculoError, completar_datos, leer_datos_vehiculo, reenviar,
+                                            reenviar_todas, reenvio_total)
+from core.policies.services.solicitud_actual import DATOS_DEL_CARRO, es_otro_codigo, es_placa_provisional, placa_provisional_libre
 from core.policies.services.proceso import (
     EN_CURSO,
     FINALES_CON_ERROR,
@@ -178,7 +181,15 @@ def estado_cotizaciones(request):
         'vehiculo__zona_circulacion', 'vehiculo__zona_circulacion__departamento',
     ).filter(pk__in=ids))
     marcar_interrumpidas(cotizaciones)
-    return _json({'cotizaciones': [serializar_cotizacion(c) for c in cotizaciones]})
+    vehiculos = {c.vehiculo_id: c.vehiculo for c in cotizaciones}
+    terminaron = not any(c.estado_bot in EN_CURSO for c in cotizaciones)
+    return _json({'cotizaciones': [serializar_cotizacion(c) for c in cotizaciones],
+                  'reenvio': _reenvio(request, next(iter(vehiculos.values()))) if terminaron and len(vehiculos) == 1 else None})
+
+
+def _reenvio(request, vehiculo, ultimas=None):
+    """Datos de «Completar datos y reenviar», o None (no corresponde, o el perfil no puede registrar solicitudes)."""
+    return reenvio_total(vehiculo, ultimas) if request.user.has_perm('policies.add_vehiculo') else None
 
 
 @login_required
@@ -189,14 +200,46 @@ def proceso_vehiculo(request, pk):
         vehiculo = Vehiculo.objects.select_related('tomador').get(pk=pk)
     except Vehiculo.DoesNotExist:
         return _json({'error': 'No se encontró la solicitud'}, status=404)
-    cotizaciones = [serializar_cotizacion(c) for c in ultimas_por_aseguradora(vehiculo)]
+    ultimas = ultimas_por_aseguradora(vehiculo)
+    cotizaciones = [serializar_cotizacion(c) for c in ultimas]
     return _json({
         'placa': vehiculo.placa,
         'vehiculo_id': vehiculo.pk,
         'tomador': vehiculo.tomador.names,
         'cotizaciones': cotizaciones,
         'en_curso': any(c['estado_bot'] in EN_CURSO for c in cotizaciones),
+        'reenvio': _reenvio(request, vehiculo, ultimas),
     })
+
+
+@login_required
+@require_POST
+def completar_y_reenviar(request, pk):
+    """«Completar datos y reenviar»: guarda el código Fasecolda y el modelo que escribió el asesor y reenvía la solicitud a
+    las aseguradoras elegidas (`cotizaciones` = ids de las fallidas)."""
+    if not request.user.has_perm('policies.add_vehiculo'):
+        return _json({'error': 'Tu perfil no puede corregir ni reenviar solicitudes.'}, status=403)
+    vehiculo = Vehiculo.objects.select_related('tomador').filter(pk=pk).first()
+    if vehiculo is None:
+        return _json({'error': 'No se encontró la solicitud'}, status=404)
+    if vehiculo.bloqueado_para_cotizar:
+        return _json({'error': aviso_estado(vehiculo)}, status=400)
+    disponible = reenvio_total(vehiculo)
+    if disponible is None:
+        return _json({'error': 'Esta solicitud cambió: ya hay una cotización en proceso, un valor o un aviso de que está '
+                               'asegurado. Revisa el proceso.'}, status=409)
+    ids = [int(i) for i in request.POST.getlist('cotizaciones') if i.isdigit()]
+    if not set(ids) & {o['id'] for o in disponible['opciones']}:
+        return _json({'error': 'Elige al menos una aseguradora.'}, status=400)
+    try:
+        codigo, modelo = leer_datos_vehiculo(vehiculo, request.POST.get('codigo_fasecolda'), request.POST.get('modelo'))
+    except DatosVehiculoError as e:
+        return _json({'error': str(e)}, status=400)
+    completar_datos(vehiculo, codigo, modelo, request.user)
+    lanzadas, omitidas = reenviar_todas(vehiculo, ids, request.user)
+    if not lanzadas:
+        return _json({'error': ' '.join(omitidas) or 'No se pudo reenviar a ninguna aseguradora.'}, status=409)
+    return _json({'cotizaciones': lanzadas, 'omitidas': omitidas})
 
 
 @login_required
@@ -284,17 +327,32 @@ class SolicitudCotizacionCreateView(GroupPermissionMixin, TemplateView):
                     if existente and existente.bloqueado_para_cotizar:
                         return HttpResponse(json.dumps({'error': aviso_estado(existente), 'estado_placa': _estado_placa(existente)}),
                                             content_type='application/json')
+                    if cd['es_cero_km'] and existente and es_placa_provisional(cd['placa']):
+                        # Una placa inventada (TL1234) no identifica al carro: si ya es de otro cliente, es OTRO carro.
+                        dueno = buscar_cliente_por_documento(normalizar_documento(cd['document_type'], cd['dni'])[0])
+                        if dueno is None or dueno.pk != existente.tomador_id:
+                            return _json({'error': f'La placa {cd["placa"]} ya se usó para el vehículo 0 km de otro cliente. Escribe otra '
+                                                   f'para no mezclar las cotizaciones, por ejemplo {placa_provisional_libre()}.'})
                     with transaction.atomic():
                         client = get_or_update_client(cd, municipality=cd['zona_circulacion'])
                         defaults_vehiculo['tomador'] = client
+                        otro_cliente = bool(existente and existente.tomador_id != client.pk)
+                        otro_carro = bool(existente and cd['es_cero_km'] and es_otro_codigo(existente.codigo_fasecolda, cd['codigo_fasecolda']))
+                        if otro_cliente or otro_carro:  # lo del anterior no vale para esta solicitud
+                            defaults_vehiculo['inicio_vigencia'] = None
+                            if cd['es_cero_km']:
+                                defaults_vehiculo.update(dict.fromkeys(DATOS_DEL_CARRO), fasecolda_manual=False)
                         vehiculo, _ = Vehiculo.objects.update_or_create(
                             placa=cd['placa'],
                             defaults=defaults_vehiculo,
                         )
                         # Trazabilidad: si el carro llegó con otro dueño o circula en otra ciudad, queda en su historial.
-                        if existente and existente.tomador_id != client.pk:
+                        if otro_cliente:
                             registrar_evento(vehiculo, 'propietario', existente.tomador.get_full_name(), client.get_full_name(),
                                              usuario=request.user)
+                        if otro_carro:
+                            registrar_evento(vehiculo, 'vehiculo', f'Fasecolda {existente.codigo_fasecolda}', f'Fasecolda {cd["codigo_fasecolda"]}',
+                                             'Lo cotizado antes queda solo en el historial', request.user)
                         if existente and existente.zona_circulacion_id != cd['zona_circulacion'].pk:
                             registrar_evento(vehiculo, 'ciudad', existente.zona_circulacion, cd['zona_circulacion'], usuario=request.user)
                         data = vehiculo.toJSON()

@@ -12,6 +12,7 @@ from django.utils import timezone
 from core.policies.models import Cotizacion, Poliza, ValorExterno
 from core.policies.services.polizas import DIAS_AVISO_RENOVACION
 from core.policies.services.proceso import EN_CURSO, MINUTOS_INTERRUMPIDA
+from core.policies.services.solicitud_actual import de_la_solicitud_actual
 
 # id, nombre, color (clase CSS «etapa-<color>»), qué hacer
 ETAPAS = (
@@ -40,12 +41,13 @@ def etapas_por_vehiculo(vehiculos, hoy=None):
     limite_curso = timezone.now() - timedelta(minutes=MINUTOS_INTERRUMPIDA)
 
     cotizaciones = {}
-    for vid, estado_bot, creada, ejecutada in (Cotizacion.objects.filter(vehiculo_id__in=ids)
+    for vid, estado_bot, creada, ejecutada in (de_la_solicitud_actual(Cotizacion.objects.filter(vehiculo_id__in=ids))
                                                .values_list('vehiculo_id', 'estado_bot', 'created_at', 'ejecutado_en')):
         cotizaciones.setdefault(vid, []).append((estado_bot, creada, (ejecutada or creada) >= limite_curso))
     externos = {}
     externos_con_valor = {}  # «sin condiciones» cuenta como cotizado, pero no como valor
-    for vid, creada, sin_cond in ValorExterno.objects.filter(vehiculo_id__in=ids).values_list('vehiculo_id', 'created_at', 'sin_condiciones'):
+    for vid, creada, sin_cond in (de_la_solicitud_actual(ValorExterno.objects.filter(vehiculo_id__in=ids))
+                                  .values_list('vehiculo_id', 'created_at', 'sin_condiciones')):
         externos.setdefault(vid, []).append(creada)
         if not sin_cond:
             externos_con_valor.setdefault(vid, []).append(creada)

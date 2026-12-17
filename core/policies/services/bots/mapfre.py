@@ -565,6 +565,7 @@ class MapfreBot(RegistroErrorMixin):
         """Datos que Mapfre trajo del RUNT: solo se completan los que el vehículo no tenía."""
         valores = {campo: marco.locator(f'[id="{id_}"]').input_value() for campo, id_ in (
             ('chasis', 'COD_CHASIS'), ('motor', 'COD_MOTOR'), ('codigo_fasecolda', 'COD_FASECOLDA'))}
+        self._exigir_fasecolda(valores['codigo_fasecolda'])
         comercial = parse_money(marco.locator('[id="IMP_VLR_COMERCIAL"]').input_value())
         cambio = False
         for campo, valor in valores.items():

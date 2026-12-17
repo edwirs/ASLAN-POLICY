@@ -4,6 +4,8 @@ var comparativoModales = {
     valores: null,
     guardarUrl: null,
     comparativoUrl: null,
+    actualPortal: '',  // aseguradora con la que su portal avisó que el vehículo ya está asegurado ('' = ninguna)
+    actualMarcada: '',  // la que ya marcó un asesor en este vehículo ('' = ninguna)
 
     init: function () {
         var self = this;
@@ -29,8 +31,9 @@ var comparativoModales = {
             var $b = $(this).prop('disabled', true);
             self.guardarSoat().done(function () {
                 $b.prop('disabled', false);
+                // Se espera a que cierre la primera: si se abren a la vez, al cerrarse le quita el desplazamiento a la segunda.
+                $('#modalPregunta').one('hidden.bs.modal', function () { self.abrirValores(); });
                 self.pregunta.hide();
-                self.abrirValores();
             }).fail(function () { $b.prop('disabled', false); });
         });
         $('#cmpSoatValor').on('input', function () {
@@ -38,7 +41,13 @@ var comparativoModales = {
             this.value = digitos ? digitos.replace(/\B(?=(\d{3})+(?!\d))/g, '.') : '';
         });
         $('#cmpSoatFecha').on('input change', function () { self.pintarDias(); });
-        $('#cmpOtra').on('click', function () { self.agregarFila(true); });
+        $('#cmpOtra').on('click', function () {
+            self.agregarFila(true);
+            // La fila nueva queda al final de la lista: se lleva a la vista con el cursor en su valor.
+            var $nueva = $('#cmpFilas .cmp-fila').last();
+            $nueva[0].scrollIntoView({block: 'nearest'});
+            $nueva.find('.cmp-valor').first().trigger('focus');
+        });
         $('#cmpFilas').on('click', '.cmp-quitar', function () {
             $(this).closest('.cmp-fila').remove();
             if (!$('#cmpFilas .cmp-fila').length) {
@@ -61,10 +70,14 @@ var comparativoModales = {
             var digitos = this.value.replace(/\D/g, '');
             this.value = digitos ? digitos.replace(/\B(?=(\d{3})+(?!\d))/g, '.') : '';
         });
-        // «Sin condiciones»: la aseguradora no cotizó, no hay valor que escribir.
-        $('#cmpFilas').on('change', '.cmp-sin-cond', function () {
-            var $valor = $(this).closest('.cmp-fila').find('.cmp-valor').prop('disabled', this.checked);
-            if (this.checked) { $valor.val(''); }
+        // «Sin condiciones» (la aseguradora no cotizó) o «Aseguradora actual» (ya tiene póliza con ella): una u otra, y sin valor.
+        $('#cmpFilas').on('change', '.cmp-sin-cond, .cmp-es-actual', function () {
+            var $fila = $(this).closest('.cmp-fila');
+            if (this.checked) { $fila.find('.cmp-sin-cond, .cmp-es-actual').not(this).prop('checked', false); }
+            var sinValor = $fila.find('.cmp-sin-cond, .cmp-es-actual').is(':checked');
+            var $valor = $fila.find('.cmp-valor').prop('disabled', sinValor);
+            if (sinValor) { $valor.val(''); }
+            self.bloquearActual();
         });
         $('#cmpAceptar').on('click', function () { self.guardar($(this)); });
     },
@@ -167,6 +180,11 @@ var comparativoModales = {
     // `faltantes`: [{id, nombre}] de las aseguradoras sin ningún valor (sin bot que nadie informó y con bot que falló).
     abrirValores: function () {
         $('#cmpFilas').empty();
+        // Un vehículo solo tiene una aseguradora activa: si un portal ya avisó cuál es, no se puede marcar otra.
+        $('#cmpActualPortal').prop('hidden', !this.actualPortal && !this.actualMarcada).text(this.actualPortal
+            ? 'El portal de ' + this.actualPortal + ' avisó que el vehículo ya está asegurado con ella. Por eso la casilla «Aseguradora actual» está bloqueada.'
+            : this.actualMarcada
+                ? this.actualMarcada + ' ya está marcada como la aseguradora actual. Para cambiarla, quítala primero con la ✕ que sale junto a su nombre en el comparativo.' : '');
         if ($('#cmpPlantilla').length) {
             this.agregarFila(true);   // ya con la primera pendiente elegida
         }
@@ -202,7 +220,7 @@ var comparativoModales = {
     },
 
     // Una aseguradora elegida en una fila no aparece en las listas de las otras; y se actualiza la línea de pendientes.
-    // Aseguradora con dos planes (Seguros del Estado: Elite e Integral; AXA Colpatria: Plus y VIP): un valor por plan, cada uno con su nombre.
+    // Aseguradora con dos planes (Seguros del Estado: Elite e Integral; AXA Colpatria: Plus y VIP): un valor por plan, cada uno con su nombre; basta con uno.
     pintarPlanes: function ($fila) {
         var planes = String($fila.find('.cmp-aseguradora option:selected').data('planes') || '').split('|').filter(Boolean);
         var dos = planes.length === 2;
@@ -210,11 +228,27 @@ var comparativoModales = {
         $fila.find('.cmp-plan-2').text(dos ? planes[1] : '');
         $fila.find('.cmp-valor').first().attr('placeholder', dos ? 'Valor ' + planes[0] : 'Valor final');
         var $segundo = $fila.find('.cmp-valor-2').prop('hidden', !dos);
+        $segundo.find('input').attr('placeholder', dos ? 'Valor ' + planes[1] : '');
         if (!dos) { $segundo.find('input').val(''); }
+    },
+
+    // Solo una puede ser la aseguradora actual: al marcarla en una fila se bloquea en las demás (y en todas si ya se sabía cuál es).
+    bloquearActual: function () {
+        var conocida = this.actualPortal || this.actualMarcada;
+        var $marcada = $('#cmpFilas .cmp-es-actual:checked').first();
+        var nombre = $marcada.closest('.cmp-fila').find('.cmp-aseguradora option:selected').filter(function () { return !!this.value; }).text().split(' (')[0];
+        $('#cmpFilas .cmp-es-actual').each(function () {
+            var otra = !!$marcada.length && this !== $marcada[0];
+            $(this).prop('disabled', !!conocida || otra).closest('.cmp-actual-caja').attr('title',
+                conocida ? 'Ya se sabe: la aseguradora actual es ' + conocida
+                : otra ? 'Ya marcaste ' + (nombre || 'otra') + ' como la aseguradora actual: solo puede haber una'
+                : 'El vehículo ya tiene póliza con esta aseguradora: no se registra valor');
+        });
     },
 
     refrescar: function () {
         var self = this;
+        this.bloquearActual();
         $('#cmpFilas .cmp-fila').each(function () { self.pintarPlanes($(this)); });
         var $selects = $('#cmpFilas .cmp-aseguradora');
         $selects.each(function () {
@@ -240,25 +274,39 @@ var comparativoModales = {
     },
 
     guardar: function ($boton) {
-        var self = this, filas = [], error = null;
+        var self = this, filas = [], error = null, actuales = 0;
         $('#cmpFilas .cmp-fila').each(function (i) {
             var aseguradora = $(this).find('.cmp-aseguradora').val();
             var valor = $(this).find('.cmp-valor').not('.cmp-valor2').val().replace(/\D/g, '');
             var $v2 = $(this).find('.cmp-valor-2:not([hidden]) .cmp-valor2');
             var valor2 = $v2.length ? $v2.val().replace(/\D/g, '') : '';
             var sinCondiciones = $(this).find('.cmp-sin-cond').is(':checked');
-            if (!aseguradora && !valor && !sinCondiciones) {
+            var esActual = $(this).find('.cmp-es-actual').is(':checked');
+            if (!aseguradora && !valor && !sinCondiciones && !esActual) {
                 return;  // fila vacía: se ignora
             }
             if (!aseguradora) { error = 'Elige la aseguradora de la fila ' + (i + 1); return false; }
+            if (esActual) {
+                actuales++;
+                if (actuales > 1) { error = 'Solo una puede ser la aseguradora actual del vehículo'; return false; }
+                filas.push({aseguradora: aseguradora, actual: true});
+                return;
+            }
             if (sinCondiciones) { filas.push({aseguradora: aseguradora, sin_condiciones: true}); return; }
-            if (!valor || parseInt(valor, 10) <= 0) { error = 'Escribe un valor mayor que cero (o marca «Sin condiciones») en la fila ' + (i + 1); return false; }
-            var fila = {aseguradora: aseguradora, valor: valor};
-            if (valor2) { fila.valor_2 = valor2; }  // segundo plan (Integral / VIP), opcional
+            // Dos planes (Elite / Integral, Plus / VIP): uno, otro o los dos.
+            var malo = function (v) { return v && parseInt(v, 10) <= 0; };
+            if ((!valor && !valor2) || malo(valor) || malo(valor2)) {
+                error = ($v2.length ? 'Escribe al menos uno de los dos valores, mayor que cero,' : 'Escribe un valor mayor que cero') +
+                    ' en la fila ' + (i + 1) + ' (o marca «Sin condiciones»' + (self.actualPortal || self.actualMarcada ? '' : ' o «Aseguradora actual»') + ')';
+                return false;
+            }
+            var fila = {aseguradora: aseguradora};
+            if (valor) { fila.valor = valor; }
+            if (valor2) { fila.valor_2 = valor2; }
             filas.push(fila);
         });
         if (!error && !filas.length) {
-            error = 'Elige una aseguradora e indica su valor';
+            error = 'Elige una aseguradora e indica su valor, o marca una de sus casillas';
         }
         if (!error) {
             var repetidas = filas.map(function (f) { return f.aseguradora; });

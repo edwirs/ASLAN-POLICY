@@ -2,12 +2,14 @@
 cada aseguradora, en qué paso quedó, con qué datos y qué debe hacer."""
 from datetime import timedelta
 
+from django.db.models import Max
 from django.urls import reverse
 from django.utils import timezone
 
-from core.policies.models import Aseguradora, Cotizacion, ValorExterno
+from core.policies.models import Aseguradora, Cotizacion, Poliza, ValorExterno
 from core.policies.services.bots import BOTS_DISPONIBLES
-from core.policies.services.bots.base import ACCION_POR_TIPO
+from core.policies.services.bots.base import ACCION_POR_TIPO, es_aseguradora_actual
+from core.policies.services.solicitud_actual import cortes, de_la_solicitud_actual
 
 # «esperando_confirmacion»: el bot está pausado esperando algo que solo el asesor puede hacer (ej. el código SMS).
 EN_CURSO = ('pendiente', 'en_proceso', 'esperando_confirmacion')
@@ -37,6 +39,56 @@ def _aseguradoras_activas():
     """Aseguradoras con bot y activas, en el orden de BOTS_DISPONIBLES."""
     activas = {a.name: a for a in Aseguradora.objects.filter(name__in=list(BOTS_DISPONIBLES), is_active=True)}
     return [activas[n] for n in BOTS_DISPONIBLES if n in activas]
+
+
+def _ultima_poliza_vigente(ids):
+    """{vehiculo_id: cuándo se registró su póliza vigente más reciente}."""
+    return dict(Poliza.objects.filter(vehiculo_id__in=ids, estado='generada', fecha_renovacion__gte=timezone.localdate())
+                .order_by().values('vehiculo_id').annotate(creada=Max('created_at')).values_list('vehiculo_id', 'creada'))
+
+
+def avisos_asegurado(vehiculos):
+    """{vehiculo_id: nombre} de los vehículos cuyo portal avisó (por el bot) que ya están asegurados con esa aseguradora.
+
+    Un vehículo solo puede tener una aseguradora activa: este aviso manda sobre la que marque un asesor, y mientras exista
+    no se puede marcar otra. Cuenta la última cotización de cada aseguradora (si ya volvió a cotizar, el aviso es viejo) y,
+    si avisaron varias, la más reciente. Una póliza vigente registrada con nosotros después del aviso lo deja sin efecto."""
+    ids = [getattr(v, 'pk', v) for v in vehiculos]
+    ultimas = (de_la_solicitud_actual(Cotizacion.objects.filter(vehiculo_id__in=ids, aseguradora__is_active=True, aseguradora__name__in=list(BOTS_DISPONIBLES)))
+               .order_by().values('vehiculo_id', 'aseguradora_id').annotate(ultima=Max('id')).values('ultima'))
+    avisos = [(vid, nombre, creada) for vid, nombre, creada, mensaje in
+              Cotizacion.objects.filter(pk__in=ultimas, estado_bot='error', error_tipo='no_cotizable').order_by('id')
+              .values_list('vehiculo_id', 'aseguradora__name', 'created_at', 'mensaje_bot') if es_aseguradora_actual(mensaje)]
+    if not avisos:
+        return {}
+    polizas = _ultima_poliza_vigente({a[0] for a in avisos})
+    return {vid: nombre for vid, nombre, creada in avisos if not (vid in polizas and polizas[vid] > creada)}
+
+
+def aviso_asegurado(vehiculo):
+    """Aseguradora con la que el portal avisó que el vehículo ya está asegurado, o None."""
+    return avisos_asegurado([vehiculo]).get(vehiculo.pk)
+
+
+def marcas_actual(vehiculos, avisos):
+    """{vehiculo_id: nombre} de la aseguradora actual que marcó un asesor, si sigue valiendo: no hay aviso de un portal
+    (`avisos`, de avisos_asegurado) ni una póliza vigente registrada después. Mientras exista no se puede marcar otra."""
+    marcados = [v for v in vehiculos if v.aseguradora_actual_id and v.aseguradora_actual_en and v.pk not in avisos]
+    if marcados:  # la marca que se hizo para el cliente anterior de la placa no vale para el actual
+        desde = cortes([v.pk for v in marcados])
+        marcados = [v for v in marcados if v.pk not in desde or v.aseguradora_actual_en >= desde[v.pk]]
+    if not marcados:
+        return {}
+    polizas = _ultima_poliza_vigente([v.pk for v in marcados])
+    nombres = dict(Aseguradora.objects.filter(pk__in={v.aseguradora_actual_id for v in marcados}).values_list('pk', 'name'))
+    return {v.pk: nombres[v.aseguradora_actual_id] for v in marcados
+            if not (v.pk in polizas and polizas[v.pk] > v.aseguradora_actual_en)}
+
+
+def aseguradora_actual(vehiculo):
+    """(la que avisó su portal, la que marcó un asesor): a lo sumo una de las dos; la otra (o las dos) es None."""
+    avisos = avisos_asegurado([vehiculo])
+    return avisos.get(vehiculo.pk), marcas_actual([vehiculo], avisos).get(vehiculo.pk)
 
 
 # Plan cuyo valor se muestra resaltado como la prima de la aseguradora (la de las demás es «Premium»).
@@ -90,13 +142,19 @@ def a_mano(c):
         ('Otro celular', t.phone or ''),
         ('Correo', t.email or ''),
     ]
-    manual = (ValorExterno.objects.filter(vehiculo=v, aseguradora=c.aseguradora, created_at__gt=c.created_at)
+    manual = (de_la_solicitud_actual(ValorExterno.objects.filter(vehiculo=v, aseguradora=c.aseguradora, created_at__gt=c.created_at))
               .select_related('asesor').order_by('-id').first())
+    avisada, marcada = aseguradora_actual(v)
     return {
         'aseguradora_id': c.aseguradora_id,
         'portal_url': credencial.portal_url if credencial else None,
         'datos': [{'etiqueta': e, 'valor': val} for e, val in datos if val],
         'etiquetas': list(etiquetas_a_mano(c.aseguradora.name)),
+        'dos_planes': c.aseguradora.name in PLANES_A_MANO,  # basta con uno de los dos valores
+        'actual': marcada == c.aseguradora.name,  # el asesor la marcó como la aseguradora actual
+        # Solo puede haber una: con cuál avisó el portal que está asegurado, o qué otra marcó ya el asesor.
+        'actual_portal': avisada,
+        'actual_otra': marcada if marcada and marcada != c.aseguradora.name else None,
         'valor': {'valor': float(manual.valor) if manual.valor is not None else None,
                   'valor_2': float(manual.valor_2) if manual.valor_2 else None, 'sin_condiciones': manual.sin_condiciones,
                   'fecha': timezone.localtime(manual.created_at).strftime('%d/%m/%Y %H:%M'),
@@ -150,7 +208,7 @@ def serializar_cotizacion(c):
         'puede_reintentar': reintentable,
         'clave_pendiente': clave_pendiente,
         'url_credencial': reverse('aseguradora_update', args=[c.aseguradora_id]) if clave_pendiente else None,
-        'intento': Cotizacion.objects.filter(vehiculo=c.vehiculo, aseguradora=c.aseguradora, pk__lte=c.pk).count(),
+        'intento': Cotizacion.objects.filter(vehiculo=c.vehiculo, tomador=c.tomador_id, aseguradora=c.aseguradora, pk__lte=c.pk).count(),
         'iniciada': (c.ejecutado_en or c.created_at).strftime('%d/%m/%Y %H:%M'),
         'datos': datos_usados(c),
         'a_mano': a_mano(c) if es_error and c.aseguradora.name in BOTS_DISPONIBLES else None,
@@ -158,10 +216,10 @@ def serializar_cotizacion(c):
 
 
 def ultimas_por_aseguradora(vehiculo):
-    """Última cotización del vehículo en cada aseguradora activa (orden estable)."""
+    """Última cotización de la solicitud actual del vehículo en cada aseguradora activa (orden estable)."""
     cotizaciones = []
     for aseguradora in _aseguradoras_activas():
-        ultima = (Cotizacion.objects.filter(vehiculo=vehiculo, aseguradora=aseguradora)
+        ultima = (de_la_solicitud_actual(Cotizacion.objects.filter(vehiculo=vehiculo, aseguradora=aseguradora))
                   .select_related('aseguradora', 'vehiculo', 'tomador', 'tomador__document_type',
                                   'vehiculo__zona_circulacion', 'vehiculo__zona_circulacion__departamento')
                   .order_by('-id').first())
@@ -176,7 +234,7 @@ def resumen_por_vehiculo(vehiculos):
     activas = _aseguradoras_activas()
     ids_activas = {a.id: a for a in activas}
     ultimas = {}
-    qs = (Cotizacion.objects.filter(vehiculo__in=vehiculos, aseguradora__in=activas)
+    qs = (de_la_solicitud_actual(Cotizacion.objects.filter(vehiculo__in=vehiculos, aseguradora__in=activas))
           .select_related('aseguradora').order_by('id'))
     cotizaciones = list(qs)
     marcar_interrumpidas(cotizaciones)

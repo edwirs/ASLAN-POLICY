@@ -226,18 +226,21 @@ var ProcesoCotizacion = (function () {
         if (!c.a_mano || !puedeAMano()) { return ''; }
         aMano[c.id] = c;
         var html = '<div class="pc-a-mano">';
+        if (c.a_mano.actual) {
+            html += '<div class="pc-a-mano-valor"><i class="fa-solid fa-shield-halved"></i> <b>Aseguradora actual</b>: marcada a mano, el vehículo ya tiene póliza con ella</div>';
+        }
         if (c.a_mano.valor && c.a_mano.valor.sin_condiciones) {
             html += '<div class="pc-a-mano-valor"><i class="fa-solid fa-ban"></i> <b>Sin condiciones</b>: la aseguradora no cotizó ' +
                 '<small>' + esc(c.a_mano.valor.fecha) + ' · ' + esc(c.a_mano.valor.por) + '</small></div>';
         } else if (c.a_mano.valor) {
             var et = c.a_mano.etiquetas || ['Valor 1', 'Valor 2'], v = c.a_mano.valor;
             html += '<div class="pc-a-mano-valor"><i class="fa-solid fa-hand"></i> Cotizada a mano: ' +
-                (v.valor_2 ? esc(et[0]) + ' <b>' + dinero(v.valor) + '</b> · ' + esc(et[1]) + ' <b>' + dinero(v.valor_2) + '</b>'
-                           : '<b>' + dinero(v.valor) + '</b>') +
+                (v.valor_2 ? (v.valor ? esc(et[0]) + ' <b>' + dinero(v.valor) + '</b> · ' : '') + esc(et[1]) + ' <b>' + dinero(v.valor_2) + '</b>'
+                           : (c.a_mano.dos_planes ? esc(et[0]) + ' ' : '') + '<b>' + dinero(v.valor) + '</b>') +
                 ' <small>' + esc(v.fecha) + ' · ' + esc(v.por) + '</small></div>';
         }
         html += '<button type="button" class="btn btn-sm btn-outline-primary pc-abrir-a-mano" data-id="' + c.id + '">' +
-            '<i class="fa-solid fa-hand-pointer"></i> ' + (c.a_mano.valor ? 'Corregir a mano' : 'Cotizar a mano en el portal') + '</button></div>';
+            '<i class="fa-solid fa-hand-pointer"></i> ' + (c.a_mano.valor || c.a_mano.actual ? 'Corregir a mano' : 'Cotizar a mano en el portal') + '</button></div>';
         return html;
     }
 
@@ -259,14 +262,16 @@ var ProcesoCotizacion = (function () {
             '<div class="col-sm-6"><label class="form-label small fw-semibold mb-1 pc-am-et2">Valor 2</label>' +
             '<div class="input-group pc-am-valor"><span class="input-group-text">$</span><input type="text" inputmode="numeric" autocomplete="off" class="form-control pc-am-v2" placeholder="Ej: 1.450.000"></div></div>' +
             '</div>' +
-            '<small class="text-muted">El <b class="pc-am-et1b">Valor 1</b> entra al comparativo, al correo y al PDF como valor «Cotizado a mano». ' +
-            'El <b class="pc-am-et2b">Valor 2</b> queda registrado junto a él.</small>' +
+            '<small class="text-muted pc-am-nota"></small>' +
             '<div class="form-check mt-2"><input class="form-check-input pc-am-sin" type="checkbox" id="pcAmSin">' +
             '<label class="form-check-label" for="pcAmSin"><b>Sin condiciones</b>: la aseguradora no dio cotización para este vehículo</label></div>' +
+            '<div class="form-check mt-1"><input class="form-check-input pc-am-actual" type="checkbox" id="pcAmActual">' +
+            '<label class="form-check-label" for="pcAmActual"><b>Aseguradora actual</b>: el vehículo ya tiene póliza con ella (no lleva valor)</label>' +
+            '<small class="text-muted d-block pc-am-actual-nota"></small></div>' +
             '</div></div>' +
             '</div>' +
             '<div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>' +
-            '<button type="button" class="btn btn-success pc-am-guardar"><i class="fa-solid fa-check"></i> Registrar valor</button></div>' +
+            '<button type="button" class="btn btn-success pc-am-guardar"><i class="fa-solid fa-check"></i> Registrar</button></div>' +
             '</div></div></div>');
         var $m = $('#modalAMano');
         aMano.modal = new bootstrap.Modal($m[0]);
@@ -279,7 +284,10 @@ var ProcesoCotizacion = (function () {
             var hecho = function () { $d.addClass('copiado'); setTimeout(function () { $d.removeClass('copiado'); }, 1200); };
             if (navigator.clipboard) { navigator.clipboard.writeText(texto).then(hecho); } else { hecho(); }
         });
-        $m.on('change', '.pc-am-sin', function () { $m.find('.pc-am-valor input').prop('disabled', this.checked); });
+        $m.on('change', '.pc-am-sin, .pc-am-actual', function () {
+            if (this.checked) { $m.find('.pc-am-sin, .pc-am-actual').not(this).prop('checked', false); }
+            $m.find('.pc-am-valor input').prop('disabled', $m.find('.pc-am-sin, .pc-am-actual').is(':checked'));
+        });
         $m.on('click', '.pc-am-guardar', guardarAMano);
         $m.on('keydown', '.pc-am-valor input', function (e) { if (e.key === 'Enter') { guardarAMano(); } });
     }
@@ -296,12 +304,21 @@ var ProcesoCotizacion = (function () {
                 '<i class="fa-regular fa-copy"></i></button>';
         }).join(''));
         var et = c.a_mano.etiquetas || ['Valor 1', 'Valor 2'];
-        $m.find('.pc-am-et1, .pc-am-et1b').text(et[0]);
-        $m.find('.pc-am-et2, .pc-am-et2b').text(et[1]);
+        $m.find('.pc-am-et1').text(et[0]);
+        $m.find('.pc-am-et2').text(et[1]);
+        $m.find('.pc-am-nota').html(c.a_mano.dos_planes
+            ? 'Escribe uno de los dos valores o los dos: cada uno entra al comparativo, al correo y al PDF como una fila «Cotizado a mano».'
+            : 'El <b>' + esc(et[0]) + '</b> entra al comparativo, al correo y al PDF como valor «Cotizado a mano». El <b>' + esc(et[1]) + '</b> es opcional y queda registrado junto a él.');
         var miles = function (n) { return n ? String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') : ''; };
         $m.find('.pc-am-v1').val(c.a_mano.valor ? miles(c.a_mano.valor.valor) : '');
         $m.find('.pc-am-v2').val(c.a_mano.valor ? miles(c.a_mano.valor.valor_2) : '');
-        $m.find('.pc-am-sin').prop('checked', !!(c.a_mano.valor && c.a_mano.valor.sin_condiciones)).trigger('change');
+        $m.find('.pc-am-sin').prop('checked', !!(c.a_mano.valor && c.a_mano.valor.sin_condiciones));
+        // Un vehículo solo tiene una aseguradora activa: si un portal ya avisó cuál es, o el asesor ya marcó otra, no se puede marcar esta.
+        $m.find('.pc-am-actual').prop('checked', !!(c.a_mano.actual && !c.a_mano.valor)).prop('disabled', !!(c.a_mano.actual_portal || c.a_mano.actual_otra));
+        $m.find('.pc-am-actual-nota').text(c.a_mano.actual_portal
+            ? 'Bloqueada: el portal de ' + c.a_mano.actual_portal + ' avisó que el vehículo ya está asegurado con ella.'
+            : c.a_mano.actual_otra ? 'Bloqueada: ' + c.a_mano.actual_otra + ' ya está marcada como la aseguradora actual. Para cambiarla, quítala primero con la ✕ del comparativo.' : '');
+        $m.find('.pc-am-valor input').prop('disabled', $m.find('.pc-am-sin, .pc-am-actual').is(':checked'));
         aMano.modal.show();
     }
 
@@ -311,9 +328,19 @@ var ProcesoCotizacion = (function () {
         var valor = $m.find('.pc-am-v1').val().replace(/\D/g, '');
         var valor2 = $m.find('.pc-am-v2').val().replace(/\D/g, '');
         var sinCondiciones = $m.find('.pc-am-sin').is(':checked');
-        var fila = sinCondiciones ? {aseguradora: c.a_mano.aseguradora_id, sin_condiciones: true}
-                                  : {aseguradora: c.a_mano.aseguradora_id, valor: valor, valor_2: valor2};
-        if (!sinCondiciones && (!valor || parseInt(valor, 10) <= 0)) { toastr.error('Escribe el ' + et[0] + ' que te dio el portal.'); $m.find('.pc-am-v1').focus(); return; }
+        var esActual = $m.find('.pc-am-actual').is(':checked');
+        var fila = esActual ? {aseguradora: c.a_mano.aseguradora_id, actual: true}
+            : sinCondiciones ? {aseguradora: c.a_mano.aseguradora_id, sin_condiciones: true}
+            : {aseguradora: c.a_mano.aseguradora_id, valor: valor, valor_2: valor2};
+        // Estaba marcada sola (sin valor) y se desmarcó: ya no es la aseguradora actual.
+        if (!esActual && c.a_mano.actual && !c.a_mano.valor) { fila.actual = false; }
+        // Con dos planes (Elite / Integral, Plus / VIP) basta uno; en las demás cuenta el primero.
+        var falta = c.a_mano.dos_planes ? !(parseInt(valor, 10) > 0 || parseInt(valor2, 10) > 0) : !(parseInt(valor, 10) > 0);
+        if (!esActual && !sinCondiciones && falta) {
+            toastr.error(c.a_mano.dos_planes ? 'Escribe el ' + et[0] + ', el ' + et[1] + ' o los dos.' : 'Escribe el ' + et[0] + ' que te dio el portal.');
+            $m.find('.pc-am-v1').focus();
+            return;
+        }
         var $b = $m.find('.pc-am-guardar').prop('disabled', true);
         $.ajax({
             url: window.PROCESO_URLS.valorManual.replace('/0/', '/' + c.vehiculo_id + '/'), type: 'POST', dataType: 'json',
@@ -321,7 +348,8 @@ var ProcesoCotizacion = (function () {
         }).done(function (r) {
             if (r.error) { toastr.error(r.error); return; }
             aMano.modal.hide();
-            toastr.success(sinCondiciones ? c.aseguradora + ' quedó como «Sin condiciones» en el comparativo.'
+            toastr.success(esActual ? c.aseguradora + ' quedó como la aseguradora actual del vehículo.'
+                : sinCondiciones ? c.aseguradora + ' quedó como «Sin condiciones» en el comparativo.'
                                           : 'Valor de ' + c.aseguradora + ' registrado: ya está en el comparativo.');
             $(document).trigger('valorManual:guardado', [c]);
         }).fail(function (xhr) {
@@ -362,7 +390,86 @@ var ProcesoCotizacion = (function () {
             '<span class="pc-estado">' + etiqueta + '</span></div>' + cuerpo + '</div>';
     }
 
-    function render($contenedor, cotizaciones) {
+    // ---- Completar datos y reenviar: ninguna aseguradora trajo valor (casi siempre porque no conocen la placa) ----
+    var total = {modal: null, datos: null};
+
+    function bloqueReenvio(r) {
+        total.datos = r || null;
+        if (!r || !(window.PROCESO_URLS || {}).completarReenviar) { return ''; }
+        return '<div class="pc-total"><div><b>' + (r.sin_valor ? 'Ninguna aseguradora trajo valor' : 'El código Fasecolda lo escribió un asesor') + '</b>' +
+            '<small>' + (r.sin_valor ? 'Si los portales no reconocen la placa, escribe el código Fasecolda y el modelo, y reenvíala de una vez.'
+                : 'Si un portal trae otro, revísalo aquí y reenvía a las que fallaron.') + '</small></div>' +
+            '<button type="button" class="btn btn-sm btn-primary pc-abrir-total"><i class="fa-solid fa-pen-to-square"></i> Completar datos y reenviar</button></div>';
+    }
+
+    function construirModalTotal() {
+        if (document.getElementById('modalReenvioTotal')) { return; }
+        $('body').append(
+            '<div class="modal fade" id="modalReenvioTotal" tabindex="-1" aria-labelledby="modalReenvioTotalLabel" aria-hidden="true"><div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">' +
+            '<div class="modal-header"><h5 class="modal-title" id="modalReenvioTotalLabel"><i class="fa-solid fa-pen-to-square"></i> Completar datos y reenviar <b class="pc-rt-placa"></b></h5>' +
+            '<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button></div>' +
+            '<div class="modal-body"><div class="row g-2">' +
+            '<div class="col-7"><label class="form-label small fw-semibold mb-1" for="pcRtCodigo">Código Fasecolda</label>' +
+            '<input type="text" inputmode="numeric" autocomplete="off" maxlength="8" class="form-control" id="pcRtCodigo" placeholder="Ej: 01601127"></div>' +
+            '<div class="col-5"><label class="form-label small fw-semibold mb-1" for="pcRtModelo">Modelo (año)</label>' +
+            '<input type="text" inputmode="numeric" autocomplete="off" maxlength="4" class="form-control" id="pcRtModelo" placeholder="Ej: 2019"></div></div>' +
+            '<small class="text-muted d-block mt-1">Lo que escribas manda sobre los portales: si uno trae otro código, no cotiza y te avisa.</small>' +
+            '<div class="fw-semibold mt-3 mb-1">Reenviar a</div><div class="pc-rt-lista"></div></div>' +
+            '<div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>' +
+            '<button type="button" class="btn btn-primary pc-rt-enviar"><i class="fa-solid fa-paper-plane"></i> Guardar y reenviar</button></div>' +
+            '</div></div></div>');
+        var $m = $('#modalReenvioTotal');
+        total.modal = new bootstrap.Modal($m[0]);
+        $m.on('input', '#pcRtCodigo, #pcRtModelo', function () { this.value = this.value.replace(/\D/g, ''); });
+        $m.on('click', '.pc-rt-enviar', enviarTotal);
+        $m.on('keydown', '#pcRtCodigo, #pcRtModelo', function (e) { if (e.key === 'Enter') { enviarTotal(); } });
+    }
+
+    function abrirTotal() {
+        var r = total.datos;
+        if (!r) { return; }
+        construirModalTotal();
+        var $m = $('#modalReenvioTotal');
+        total.vehiculo = r.vehiculo_id;
+        total.ceroKm = r.es_cero_km;
+        $m.find('.pc-rt-placa').text(r.placa);
+        $('#pcRtCodigo').val(r.codigo_fasecolda);
+        $('#pcRtModelo').val(r.modelo);
+        $m.find('.pc-rt-lista').html(r.opciones.map(function (o) {
+            return '<div class="form-check"><input class="form-check-input" type="checkbox" id="pcRt' + o.id + '" value="' + o.id + '"' + (o.marcada ? ' checked' : '') + '>' +
+                '<label class="form-check-label" for="pcRt' + o.id + '">' + esc(o.aseguradora) + (o.nota ? '<small class="text-muted d-block">' + esc(o.nota) + '</small>' : '') + '</label></div>';
+        }).join(''));
+        total.modal.show();
+    }
+
+    function enviarTotal() {
+        var $m = $('#modalReenvioTotal'), $b = $m.find('.pc-rt-enviar');
+        if ($b.prop('disabled')) { return; }
+        var codigo = $('#pcRtCodigo').val(), modelo = $('#pcRtModelo').val();
+        var ids = $m.find('.pc-rt-lista input:checked').map(function () { return this.value; }).get();
+        if (codigo && !modelo && !total.ceroKm) {
+            toastr.error('Escribe también el modelo (año): el mismo código Fasecolda sirve para varios años.');
+            $('#pcRtModelo').trigger('focus');
+            return;
+        }
+        if (!ids.length) { toastr.error('Elige al menos una aseguradora.'); return; }
+        $b.prop('disabled', true);
+        $.ajax({
+            url: window.PROCESO_URLS.completarReenviar.replace('/0/', '/' + total.vehiculo + '/'), type: 'POST', dataType: 'json', traditional: true,
+            headers: {'X-CSRFToken': csrftoken}, data: {codigo_fasecolda: codigo, modelo: modelo, cotizaciones: ids}
+        }).done(function (r) {
+            total.modal.hide();
+            toastr.success('Reenviada a ' + r.cotizaciones.map(function (c) { return c.aseguradora; }).join(', ') + '.');
+            (r.omitidas || []).forEach(function (o) { toastr.warning(o); });
+            $(document).trigger('reenvioTotal:enviado', [r.cotizaciones]);
+        }).fail(function (xhr) {
+            toastr.error((xhr.responseJSON && xhr.responseJSON.error) || 'No se pudo reenviar la solicitud. Intenta nuevamente.');
+        }).always(function () { $b.prop('disabled', false); });
+    }
+
+    $(document).on('click', '.pc-abrir-total', abrirTotal);
+
+    function render($contenedor, cotizaciones, reenvio) {
         // Los <details> abiertos por el asesor no deben cerrarse en cada refresco.
         var abiertos = {};
         $contenedor.find('.pc-card').each(function () {
@@ -370,7 +477,7 @@ var ProcesoCotizacion = (function () {
                 return $(this).find('summary').text();
             }).get();
         });
-        $contenedor.html(cotizaciones.map(tarjeta).join(''));
+        $contenedor.html(bloqueReenvio(reenvio) + cotizaciones.map(tarjeta).join(''));
         revisarVerificaciones(cotizaciones);
         $contenedor.find('.pc-card').each(function () {
             var previos = abiertos[$(this).data('id')] || [];

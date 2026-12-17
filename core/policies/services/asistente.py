@@ -33,6 +33,7 @@ from core.policies.services.bots import BOTS_DISPONIBLES
 from core.policies.services.coberturas import secciones_de
 from core.policies.services.credenciales import credencial_vigente, faltantes
 from core.policies.services.proceso import resumen_por_vehiculo, serializar_cotizacion, ultimas_por_aseguradora
+from core.policies.services.solicitud_actual import de_la_solicitud_actual
 from core.policies.services.reenvio import motivo_para_no_reenviar, reenviar
 
 logger = logging.getLogger(__name__)
@@ -206,7 +207,8 @@ def _proponer_reenvio(usuario, placa, aseguradora):
     a = Aseguradora.objects.filter(name__iexact=(aseguradora or '').strip()).first()
     if not a:
         return {'error': f'No existe la aseguradora «{aseguradora}».'}
-    original = Cotizacion.objects.select_related('aseguradora', 'vehiculo', 'tomador').filter(vehiculo=v, aseguradora=a).order_by('-id').first()
+    original = (de_la_solicitud_actual(Cotizacion.objects.filter(vehiculo=v, aseguradora=a))
+                .select_related('aseguradora', 'vehiculo', 'tomador').order_by('-id').first())
     if original is None:
         return {'error': f'La placa {v.placa} nunca se cotizó con {a.name}.'}
     motivo = motivo_para_no_reenviar(original)

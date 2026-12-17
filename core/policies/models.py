@@ -230,6 +230,9 @@ class Vehiculo(models.Model):
     marca = models.CharField(max_length=100, null=True, blank=True, verbose_name='Marca')
     servicio = models.CharField(max_length=20, choices=SERVICIO_VEHICULO, null=True, blank=True, verbose_name='Servicio')
     codigo_fasecolda = models.CharField(max_length=20, null=True, blank=True, verbose_name='Código Fasecolda')
+    # Lo escribió un asesor en «Completar datos y reenviar» (services/reenvio): ningún bot lo reemplaza y, si un portal trae
+    # otro, ese bot se detiene. El modelo escrito a mano se reconoce por `modelo_fuente` = bots.base.FUENTE_ASESOR.
+    fasecolda_manual = models.BooleanField(default=False, verbose_name='Código Fasecolda escrito por un asesor')
     valor_comercial = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True, verbose_name='Valor comercial')
     chasis = models.CharField(max_length=50, null=True, blank=True, verbose_name='Chasis')
     tipo_vehiculo = models.CharField(max_length=60, null=True, blank=True, verbose_name='Tipo de vehículo (automóvil, camioneta…)')
@@ -284,7 +287,7 @@ class Vehiculo(models.Model):
 
     def toJSON(self):
         item = model_to_dict(self, exclude=['tomador', 'zona_circulacion', 'created_at', 'estado', 'estado_fecha', 'estado_nota', 'no_compro_fecha',
-                                            'soat_valor', 'soat_vencimiento', 'inicio_vigencia'])
+                                            'soat_valor', 'soat_vencimiento', 'inicio_vigencia', 'aseguradora_actual_en'])
         item['soat_valor'] = int(self.soat_valor) if self.soat_valor is not None else None
         item['soat_vencimiento'] = self.soat_vencimiento.strftime('%Y-%m-%d') if self.soat_vencimiento else None
         item['inicio_vigencia'] = self.inicio_vigencia.strftime('%Y-%m-%d') if self.inicio_vigencia else None
@@ -334,12 +337,13 @@ class ValorExterno(models.Model):
     en el comparativo cuenta el más reciente de cada aseguradora."""
     vehiculo = models.ForeignKey(Vehiculo, on_delete=models.CASCADE, related_name='valores_externos', verbose_name='Vehículo')
     aseguradora = models.ForeignKey(Aseguradora, on_delete=models.PROTECT, related_name='valores_externos', verbose_name='Aseguradora')
-    # Vacío cuando `sin_condiciones`: el asesor entró al portal y la aseguradora no dio cotización.
+    # Vacío cuando `sin_condiciones` (el asesor entró al portal y la aseguradora no dio cotización) o cuando la aseguradora
+    # maneja dos planes a mano (services/proceso.PLANES_A_MANO) y solo se registró el segundo (`valor_2`).
     valor = models.DecimalField(max_digits=14, decimal_places=0, null=True, blank=True, verbose_name='Valor final')
     sin_condiciones = models.BooleanField(default=False, verbose_name='Sin condiciones',
                                           help_text='La aseguradora no cotizó: no tiene condiciones para este vehículo.')
-    # Segundo valor del portal al cotizar a mano (Seguros del Estado: Elite = `valor`, Integral = `valor_2`). El
-    # comparativo usa siempre `valor`.
+    # Segundo valor del portal al cotizar a mano (Seguros del Estado: Elite = `valor`, Integral = `valor_2`; AXA: Plus y
+    # VIP). En las demás aseguradoras el comparativo usa solo `valor`.
     valor_2 = models.DecimalField(max_digits=14, decimal_places=0, null=True, blank=True, verbose_name='Segundo valor')
     # PDF de la cotización de la aseguradora: se adjunta al correo si este valor queda entre los dos más baratos.
     documento = models.FileField(upload_to=_ruta_cotizacion_manual, null=True, blank=True, verbose_name='PDF de la cotización')
@@ -347,7 +351,7 @@ class ValorExterno(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Fecha de registro')
 
     def __str__(self):
-        return f'{self.vehiculo.placa} - {self.aseguradora}: ' + ('sin condiciones' if self.sin_condiciones else f'${self.valor}')
+        return f'{self.vehiculo.placa} - {self.aseguradora}: ' + ('sin condiciones' if self.sin_condiciones else f'${self.valor or self.valor_2}')
 
     class Meta:
         verbose_name = 'Valor de aseguradora sin bot'

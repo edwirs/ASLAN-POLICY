@@ -17,14 +17,18 @@ from django.utils import timezone
 
 from core.policies.models import Aseguradora, CoberturaAseguradora, Cotizacion, Poliza, ValorExterno
 from core.policies.services.bots import BOTS_DISPONIBLES
-from core.policies.services.bots.base import es_aseguradora_actual, normalizar_texto
+from core.policies.services.bots.base import normalizar_texto
 from core.policies.services.coberturas import secciones_de
 from core.policies.services.credenciales import parametro, parametros_de
-from core.policies.services.proceso import PLAN_DESTACADO, PLANES_A_MANO, ultimas_por_aseguradora
+from core.policies.services.proceso import PLAN_DESTACADO, PLANES_A_MANO, aseguradora_actual, ultimas_por_aseguradora
+from core.policies.services.solicitud_actual import de_la_solicitud_actual
 
 ETIQUETA_MANUAL = 'Valor final'
 SIN_CONDICIONES = 'No cuenta con condiciones para cotización'
+ASEGURADORA_ACTUAL = 'Aseguradora actual del vehículo'
 ETIQUETA_A_MANO = 'Cotizado a mano'  # aseguradora con bot cuyo valor cotizó el asesor en el portal
+# Un valor más viejo que esto frente a la última cotización se señala: la aseguradora pudo cambiar el precio.
+DIAS_VALOR_ANTERIOR = 3
 SIN_CONDICIONES_CORTO = 'Sin condiciones'  # para el resumen al cliente, donde la columna es angosta
 # Seguros del Estado guarda solo sus planes (no `prima_total`): el comparativo toma el Elite.
 PLAN_COMPARATIVO = {'Seguros del Estado': 'Elite'}
@@ -62,8 +66,8 @@ EMISION = 'emisión'
 
 
 def poliza_actual(vehiculo):
-    """La póliza generada más reciente del vehículo (vigente o la última que tuvo), o None."""
-    return (vehiculo.polizas.filter(estado='generada').select_related('aseguradora')
+    """La póliza generada más reciente del vehículo con su cliente actual (vigente o la última que tuvo), o None."""
+    return (vehiculo.polizas.filter(estado='generada', tomador=vehiculo.tomador_id).select_related('aseguradora')
             .order_by('-fecha_renovacion', '-id').first())
 
 
@@ -85,7 +89,7 @@ def inicio_vigencia(vehiculo, poliza=False, hoy=None):
     Devuelve {'fecha', 'fecha_fmt', 'automatica', 'tramite'}; 'fecha' puede ser None si no hay ninguna."""
     if poliza is False:
         poliza = poliza_actual(vehiculo)
-    tramite = RENOVACION if (poliza or vehiculo.polizas.filter(estado='generada').exists()) else EMISION
+    tramite = RENOVACION if (poliza or vehiculo.polizas.filter(estado='generada', tomador=vehiculo.tomador_id).exists()) else EMISION
     fecha = inicio_automatico(poliza.fecha_renovacion, hoy) if poliza else None
     automatica = fecha is not None
     if not automatica:
@@ -111,13 +115,15 @@ def aseguradoras_valor_manual(vehiculo, filas=None):
 def pendientes_de_valor(vehiculo, resultado=None):
     """Aseguradoras activas que no tienen NINGÚN valor en el comparativo (ni del bot ni registrado a mano): las sin bot
     que nadie ha informado y las con bot que fallaron o no se cotizaron (p. ej. un bot que no respondió y se olvidó
-    cotizar a mano). No incluye las que tienen el bot trabajando todavía ni las marcadas «sin condiciones» a mano. [{'id', 'nombre'}] en orden alfabético."""
+    cotizar a mano). No incluye las que tienen el bot trabajando todavía, las marcadas «sin condiciones» a mano ni la
+    aseguradora actual que avisó su portal o marcó el asesor. [{'id', 'nombre'}] en orden alfabético."""
     from core.policies.services.proceso import EN_CURSO  # import local: evita ciclo al cargar el módulo
     resultado = construir(vehiculo) if resultado is None else resultado
     con_valor = {f['aseguradora_id'] for f in resultado['filas']} | resultado['sin_condiciones_ids']
     trabajando = {c.aseguradora_id for c in ultimas_por_aseguradora(vehiculo) if c.estado_bot in EN_CURSO}
     return [{'id': a.pk, 'nombre': a.name} for a in Aseguradora.objects.filter(is_active=True).order_by('name')
-            if a.pk not in con_valor and a.pk not in trabajando]
+            if a.pk not in con_valor and a.pk not in trabajando and not (
+                (resultado['actual_manual'] or resultado['actual_portal']) and a.name == resultado['actual'])]
 
 
 def _plan_comparado(aseguradora):
@@ -138,8 +144,9 @@ def construir(vehiculo):
     candidatas = {}
     comparados = {}  # aseguradora_id -> plan que cuenta (None = prima_total)
 
-    completadas = (Cotizacion.objects.filter(vehiculo=vehiculo, estado_bot='completado',
-                                             aseguradora__name__in=list(BOTS_DISPONIBLES))
+    # Solo lo del cliente (y el carro) actual: la misma placa pudo tener otro antes.
+    completadas = (de_la_solicitud_actual(Cotizacion.objects.filter(vehiculo=vehiculo, estado_bot='completado',
+                                                                    aseguradora__name__in=list(BOTS_DISPONIBLES)))
                    .select_related('aseguradora').prefetch_related('planes').order_by('id'))
     for c in completadas:  # orden ascendente: la más reciente de cada aseguradora queda al final
         nombre = c.aseguradora.name
@@ -171,7 +178,7 @@ def construir(vehiculo):
                 'valor_bot': valor_bot if ajustes.get('') else None,
             }
 
-    for v in ValorExterno.objects.filter(vehiculo=vehiculo).select_related('aseguradora').order_by('id'):
+    for v in de_la_solicitud_actual(ValorExterno.objects.filter(vehiculo=vehiculo)).select_related('aseguradora').order_by('id'):
         previa = candidatas.get(v.aseguradora_id)
         if v.aseguradora_id in activas and (previa is None or previa['origen'] == 'manual' or v.created_at > previa['fecha']):
             candidatas[v.aseguradora_id] = {
@@ -193,10 +200,12 @@ def construir(vehiculo):
     marcadas = sorted((f for f in candidatas.values() if f.get('sin_condiciones')), key=lambda f: f['aseguradora'])
     filas = sorted(_separar_planes(f for f in candidatas.values() if not f.get('sin_condiciones')),
                    key=lambda f: (f['valor'], f['aseguradora']))
+    ultima = (de_la_solicitud_actual(Cotizacion.objects.filter(vehiculo=vehiculo)).order_by('-id').values_list('created_at', flat=True).first())
     minimo = filas[0]['valor'] if filas else Decimal('0')
     maximo = filas[-1]['valor'] if filas else Decimal('0')
     for posicion, fila in enumerate(filas, start=1):
         fila['posicion'] = posicion
+        fila['anterior'] = bool(ultima and ultima - fila['fecha'] > timedelta(days=DIAS_VALOR_ANTERIOR))
         fila['diferencia'] = fila['valor'] - minimo
         fila['diferencia_pct'] = (fila['diferencia'] * 100 / minimo) if minimo else Decimal('0')
         fila['valor_fmt'] = dinero(fila['valor'])
@@ -206,9 +215,7 @@ def construir(vehiculo):
 
     # Aseguradoras con bot que no aportan valor: se explica por qué (su última cotización).
     con_valor = {f['aseguradora_nombre'] for f in filas}
-    # Una póliza vigente registrada DESPUÉS del aviso de un portal manda: el aviso («ya tiene póliza vigente») era de
-    # antes de que el cliente se cambiara con nosotros.
-    poliza = (Poliza.objects.filter(vehiculo=vehiculo, estado='generada', fecha_renovacion__gte=timezone.localdate())
+    poliza = (Poliza.objects.filter(vehiculo=vehiculo, tomador=vehiculo.tomador_id, estado='generada', fecha_renovacion__gte=timezone.localdate())
               .select_related('aseguradora').order_by('-created_at').first())
     sin_valor = [{'aseguradora': f['aseguradora'], 'motivo': SIN_CONDICIONES, 'actual': False, 'manual': True,
                   'valor_externo_id': f['valor_externo_id'], 'aseguradora_id': f['aseguradora_id']} for f in marcadas]
@@ -217,10 +224,8 @@ def construir(vehiculo):
     ids_activos = {a.name: a.pk for a in activas.values()}
     nombres_activos = set(ids_activos)
 
-    def avisa_actual(c):
-        """¿El portal dijo que el vehículo ya está asegurado ahí (y no hay una póliza nuestra registrada después)?"""
-        return bool(c and c.estado_bot == 'error' and c.error_tipo == 'no_cotizable' and es_aseguradora_actual(c.mensaje_bot)
-                    and not (poliza and poliza.created_at > c.created_at))
+    # La que avisó su portal (el vehículo ya está asegurado con ella) o, sin aviso, la que marcó el asesor.
+    avisada, marcada_a_mano = aseguradora_actual(vehiculo)
 
     for nombre in BOTS_DISPONIBLES:
         if nombre in con_valor or nombre not in nombres_activos:
@@ -230,8 +235,8 @@ def construir(vehiculo):
             motivo = 'Sin cotizar'
         elif c.estado_bot in ('pendiente', 'en_proceso'):
             motivo = 'Cotizando…'
-        elif avisa_actual(c):
-            motivo = 'Aseguradora actual del vehículo'
+        elif nombre == avisada:
+            motivo = ASEGURADORA_ACTUAL
         elif c.estado_bot == 'error' and c.error_tipo == 'no_cotizable':
             motivo = SIN_CONDICIONES
         elif c.estado_bot == 'error' and c.error_tipo == 'saturado':
@@ -240,21 +245,23 @@ def construir(vehiculo):
             motivo = 'Debe cambiar la contraseña del portal'
         else:
             motivo = SIN_CONDICIONES
-        sin_valor.append({'aseguradora': nombre, 'motivo': motivo, 'actual': motivo == 'Aseguradora actual del vehículo',
+        sin_valor.append({'aseguradora': nombre, 'motivo': motivo, 'actual': motivo == ASEGURADORA_ACTUAL,
                           'aseguradora_id': ids_activos[nombre]})
+    # Solo hay una aseguradora actual. Manda la que avisó su portal (aunque el asesor haya registrado a mano el valor de su
+    # renovación); sin aviso, lo más reciente entre la que marcó el asesor y la póliza vigente registrada.
+    actual = avisada or marcada_a_mano or (poliza.aseguradora.name if poliza else None)
+    actual_manual = bool(marcada_a_mano)
+    if (actual_manual or avisada) and actual not in {f['aseguradora_nombre'] for f in filas}:
+        # Actual y sin valor: es la aseguradora actual, no una «sin condiciones» (que se le muestra al cliente).
+        marcada = next((s for s in sin_valor if s['aseguradora'] == actual), None)
+        if marcada is None and actual in nombres_activos:  # sin bot (Sura, Bolívar…): no estaba en la lista
+            marcada = {'aseguradora': actual, 'manual': False, 'aseguradora_id': ids_activos[actual]}
+            sin_valor.append(marcada)
+        if marcada is not None:
+            marcada.update(motivo=ASEGURADORA_ACTUAL, actual=True)
     sin_valor.sort(key=lambda s: not s['actual'])  # la aseguradora actual, primero
     sin_condiciones = sorted((s for s in sin_valor if s['motivo'] == SIN_CONDICIONES), key=lambda s: s['aseguradora'])
-    # Si el asesor registró a mano el valor de renovación de esa aseguradora, sale en el ranking y sigue siendo la actual.
-    renovada = next((f['aseguradora_nombre'] for f in filas if f['origen'] == 'manual' and avisa_actual(ultimas.get(f['aseguradora_nombre']))), None)
-    avisada = next((s['aseguradora'] for s in sin_valor if s['actual']), None) or renovada
-    actual = avisada or (poliza.aseguradora.name if poliza else None)
-    # La que indicó el asesor manda si es más reciente que lo que dijo el portal (su aviso) o la póliza registrada.
-    actual_manual = False
-    if vehiculo.aseguradora_actual_id and vehiculo.aseguradora_actual_en:
-        desde = ultimas[avisada].created_at if avisada in ultimas else (poliza.created_at if poliza and actual else None)
-        if desde is None or vehiculo.aseguradora_actual_en >= desde:
-            actual, actual_manual = vehiculo.aseguradora_actual.name, True
-    return {'filas': filas, 'sin_valor': sin_valor, 'actual': actual, 'actual_manual': actual_manual, 'sin_condiciones': sin_condiciones,
+    return {'filas': filas, 'sin_valor': sin_valor, 'actual': actual, 'actual_manual': actual_manual, 'actual_portal': avisada, 'sin_condiciones': sin_condiciones,
             'sin_condiciones_ids': {f['aseguradora_id'] for f in marcadas}}
 
 
@@ -262,7 +269,7 @@ def _separar_planes(filas):
     """Aseguradoras con dos planes en el comparativo: salen como una fila por plan, con el plan en el nombre.
 
     - Valores a mano de PLANES_A_MANO (Seguros del Estado Elite/Integral, AXA Colpatria Plus/VIP): el primer plan con
-      `valor` y el segundo con `valor_2` (si se registró). Las dos filas comparten el mismo ValorExterno; `campo` dice
+      `valor` y el segundo con `valor_2`; basta con uno de los dos. Las dos filas comparten el mismo ValorExterno; `campo` dice
       cuál de sus valores muestra cada una (para corregirlo).
     - Cotizaciones del bot de PLANES_DEL_BOT (AXA Colpatria): el primer plan con `prima_total` y los demás con el valor
       de ese plan entre los que guardó el bot. Todas comparten la cotización (y su PDF).
@@ -289,7 +296,8 @@ def _separar_planes(filas):
         if not planes:
             yield fila
             continue
-        yield {**fila, 'aseguradora': f'{nombre} {planes[0]}', 'plan': planes[0], 'plan_2': planes[1]}
+        if fila.get('valor'):
+            yield {**fila, 'aseguradora': f'{nombre} {planes[0]}', 'plan': planes[0]}
         if fila.get('valor_2'):
             yield {**fila, 'aseguradora': f'{nombre} {planes[1]}', 'plan': planes[1], 'valor': fila['valor_2'], 'campo': 'valor_2'}
 

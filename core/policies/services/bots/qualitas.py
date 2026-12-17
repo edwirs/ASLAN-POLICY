@@ -522,8 +522,8 @@ class QualitasBot(RegistroErrorMixin):
                 raise BotDatosError(
                     'Qualitas no encontró el vehículo ni como «Particular» ni como «Pick ups personales»: «Placa o '
                     'código FASECOLDA no encontrado para este uso».',
-                    accion='Revise la placa y el código Fasecolda de la solicitud. Si están bien, cotice este vehículo '
-                           'directamente en el portal de Qualitas (puede requerir otro tipo de vehículo).',
+                    accion='Revise la placa, el código Fasecolda y el modelo de la solicitud. Si están bien, cotice este '
+                           'vehículo directamente en el portal de Qualitas (puede requerir otro tipo de vehículo).',
                 )
         self._exigir_no_asegurado(page)
 
@@ -649,8 +649,42 @@ class QualitasBot(RegistroErrorMixin):
             return None
 
     def _buscar_vehiculo(self, page):
-        """Busca el vehículo (por placa o, si es 0 km, por Fasecolda). True si el portal lo trajo (el «Año» se llena);
-        False si respondió «… no encontrado para este uso» (el aviso queda cerrado)."""
+        """Busca el vehículo por placa (un 0 km, por Fasecolda). Si Qualitas no conoce la placa de un usado y la solicitud
+        ya tiene código Fasecolda y modelo, lo busca por el código. True si el portal lo trajo; False si respondió «… no
+        encontrado para este uso»."""
+        if self._intentar_busqueda(page, por_fasecolda=self.vehiculo.es_cero_km):
+            return True
+        if self.vehiculo.es_cero_km or not (self.vehiculo.codigo_fasecolda and self._modelo_vigente()):
+            return False
+        logger.info('Qualitas: no conoce la placa %s; se busca por el código Fasecolda.', self.vehiculo.placa)
+        if not self._intentar_busqueda(page, por_fasecolda=True):
+            return False
+        self._exigir_anio(page)
+        return True
+
+    def _exigir_anio(self, page):
+        """Buscando un usado por Fasecolda el portal no sabe de qué año es: se elige el de la solicitud y se comprueba que
+        quede elegido sin perder el vehículo. Si no, se detiene (otro año es otro precio)."""
+        modelo = str(self._modelo_vigente())
+        leer = "e => e.selectedIndex >= 0 ? e.options[e.selectedIndex].text.trim() : ''"
+        anio = page.locator('#selectYear')
+        if anio.evaluate(leer) != modelo:
+            try:
+                anio.select_option(label=modelo, timeout=5000)
+                page.wait_for_timeout(2500)
+            except Exception:
+                logger.warning('Qualitas: no se pudo elegir el año %s tras buscar por Fasecolda.', modelo)
+        elegido = anio.evaluate(leer)
+        codigo = re.sub(r'\D', '', page.locator('#AMIS').input_value() or '').lstrip('0')
+        esperado = re.sub(r'\D', '', self.vehiculo.codigo_fasecolda).lstrip('0')
+        if elegido != modelo or codigo != esperado:
+            raise BotDatosError(
+                f'Qualitas encontró el código Fasecolda «{self.vehiculo.codigo_fasecolda}», pero no dejó '
+                + (f'el modelo {modelo} (quedó «{elegido or "vacío"}»)' if elegido != modelo else f'ese código con el modelo {modelo}')
+                + ': no se cotizó para no dar el precio de otro vehículo.',
+                accion='Revise el código Fasecolda y el modelo. Si están bien, cotice esta placa a mano en el portal de Qualitas.')
+
+    def _intentar_busqueda(self, page, por_fasecolda):
         campo_placa = page.get_by_label('Búsqueda por placa', exact=False).or_(
             page.get_by_placeholder('Búsqueda por placa', exact=False)
         ).first
@@ -660,7 +694,7 @@ class QualitasBot(RegistroErrorMixin):
         # que el paso anterior ya dejó todo renderizado.
         campo_placa.wait_for(timeout=30000, state='visible')
         campo_placa.fill(self.placa_portal)
-        if self.vehiculo.es_cero_km:
+        if por_fasecolda:
             # Un 0 km no está registrado en Qualitas: buscar por placa responde «Placa o código FASECOLDA no
             # encontrado». La placa de 0 km (`PLACA_CERO_KM`) solo se deja escrita (sin Enter) porque el campo es
             # obligatorio, y el vehículo se busca por su código Fasecolda (el año se completa solo).
@@ -685,7 +719,7 @@ class QualitasBot(RegistroErrorMixin):
         return not self._aviso_no_encontrado(page)
 
     def _buscar_por_fasecolda(self, page):
-        """0 km: busca el vehículo por código Fasecolda (campo «Código Fasecolda (Enter para buscar)»)."""
+        """Busca el vehículo por código Fasecolda (campo «Código Fasecolda (Enter para buscar)»)."""
         codigo = (self.vehiculo.codigo_fasecolda or '').strip()
         if not codigo:
             raise BotDatosError(

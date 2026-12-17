@@ -14,6 +14,7 @@ from django.db import transaction
 
 from core.policies.choices import ESTADO_VEHICULO
 from core.policies.models import Asesor, Cotizacion, CuotaPoliza, HistorialVehiculo, ValorExterno
+from core.policies.services.solicitud_actual import de_la_solicitud_actual
 
 DIAS_AVISO_RENOVACION = 30
 MAX_CUOTAS = 24
@@ -120,10 +121,10 @@ def opciones_poliza(vehiculo):
 
 
 def resolver_opcion(vehiculo, opcion):
-    """Valida la opción elegida (que sea de ESTE vehículo) y devuelve los datos para la póliza, o lanza ValueError."""
+    """Valida la opción elegida (que sea de ESTE vehículo y de su cliente actual) y devuelve los datos para la póliza, o lanza ValueError."""
     if opcion.startswith('c') and '|' in opcion:
         cotizacion_id, plan = opcion[1:].split('|', 1)
-        cotizacion = (Cotizacion.objects.select_related('aseguradora', 'tipo_poliza').prefetch_related('planes')
+        cotizacion = (de_la_solicitud_actual(Cotizacion.objects).select_related('aseguradora', 'tipo_poliza').prefetch_related('planes')
                       .filter(pk=cotizacion_id if cotizacion_id.isdigit() else 0, vehiculo=vehiculo, estado_bot='completado').first())
         if cotizacion is None:
             raise ValueError('Esa cotización ya no está disponible.')
@@ -140,8 +141,8 @@ def resolver_opcion(vehiculo, opcion):
                 'descuentos': cotizacion.descuentos if mismos else 0, 'fecha_descuento': cotizacion.fecha_descuento if mismos else None}
     externo_id, _, sufijo = opcion[1:].partition('|')
     if opcion.startswith('e') and externo_id.isdigit() and sufijo in ('', '2'):
-        externo = (ValorExterno.objects.select_related('aseguradora')
-                   .filter(pk=externo_id, vehiculo=vehiculo, sin_condiciones=False, valor__gt=0).first())
+        externo = (de_la_solicitud_actual(ValorExterno.objects).select_related('aseguradora')
+                   .filter(pk=externo_id, vehiculo=vehiculo, sin_condiciones=False).first())
         if externo is None:
             raise ValueError('Ese valor ya no está disponible.')
         from core.policies.services.proceso import PLANES_A_MANO  # import local: proceso importa los bots
@@ -151,6 +152,8 @@ def resolver_opcion(vehiculo, opcion):
             if not planes or not externo.valor_2:
                 raise ValueError('Ese valor ya no está disponible.')
             plan, prima = planes[1], externo.valor_2
+        if not prima or prima <= 0:  # solo se registró el otro plan (Integral / VIP)
+            raise ValueError('Ese valor ya no está disponible.')
         return {'aseguradora': externo.aseguradora, 'cotizacion': None, 'plan': plan, 'prima_total': prima, 'tipo_poliza': None,
                 'zona_circulacion_id': vehiculo.zona_circulacion_id, 'valor_sin_iva': 0, 'valor_comision': 0, 'descuentos': 0,
                 'fecha_descuento': None}

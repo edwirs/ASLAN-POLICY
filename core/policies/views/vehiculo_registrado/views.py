@@ -13,6 +13,7 @@ from core.policies.choices import ESTADO_VEHICULO
 from core.policies.models import Vehiculo
 from core.policies.services.etapas import ETAPAS, etapa_de, etapas_por_vehiculo
 from core.policies.services.polizas import cambiar_estado
+from core.policies.services.solicitud_actual import de_la_solicitud_actual
 from core.security.mixins import StrictPermissionMixin
 
 MODULE_NAME = 'Vehículos'
@@ -93,16 +94,18 @@ def _resumen(vehiculo):
                   'cuotas_atrasadas': sum(1 for c in pendientes if c.fecha < hoy),
                   'proxima_cuota': {'fecha': proxima.fecha.strftime('%Y-%m-%d'), 'valor': float(proxima.valor), 'numero': proxima.numero} if proxima else None}
     ronda = None
-    ultima = vehiculo.cotizaciones.order_by('-created_at').first()
+    propias = de_la_solicitud_actual(vehiculo.cotizaciones.all())  # las del cliente actual; las demás siguen en el historial
+    ultima = propias.order_by('-created_at').first()
     if ultima:
         # «Ronda» = las cotizaciones de los 30 días anteriores a la última (una solicitud con varias aseguradoras y reenvíos).
-        recientes = vehiculo.cotizaciones.filter(created_at__gte=ultima.created_at - timedelta(days=30)).select_related('aseguradora', 'zona_circulacion')
+        recientes = propias.filter(created_at__gte=ultima.created_at - timedelta(days=30)).select_related('aseguradora', 'zona_circulacion')
         completas = [c for c in recientes if c.estado_bot == 'completado' and c.prima_total and c.prima_total > 0]
         mejor = min(completas, key=lambda c: c.prima_total, default=None)
-        externos = list(vehiculo.valores_externos.filter(created_at__gte=ultima.created_at - timedelta(days=30)).select_related('aseguradora'))
-        mejor_ext = min((e for e in externos if not e.sin_condiciones and e.valor), key=lambda e: e.valor, default=None)
-        if mejor_ext and (mejor is None or mejor_ext.valor < mejor.prima_total):
-            mejor_valor = {'aseguradora': mejor_ext.aseguradora.name, 'valor': float(mejor_ext.valor)}
+        externos = list(de_la_solicitud_actual(vehiculo.valores_externos.filter(created_at__gte=ultima.created_at - timedelta(days=30))).select_related('aseguradora'))
+        # Sin `valor` pero con `valor_2`: solo se registró el segundo plan (Seguros del Estado Integral / AXA VIP).
+        mejor_ext = min(((e.valor or e.valor_2, e.aseguradora.name) for e in externos if not e.sin_condiciones and (e.valor or e.valor_2)), default=None)
+        if mejor_ext and (mejor is None or mejor_ext[0] < mejor.prima_total):
+            mejor_valor = {'aseguradora': mejor_ext[1], 'valor': float(mejor_ext[0])}
         else:
             mejor_valor = {'aseguradora': mejor.aseguradora.name, 'valor': float(mejor.prima_total)} if mejor else None
         ronda = {'fecha': etapa['ultima_cotizacion'], 'ciudad': str(ultima.zona_circulacion or vehiculo.zona_circulacion),

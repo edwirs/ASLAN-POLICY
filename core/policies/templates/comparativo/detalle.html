@@ -5,9 +5,9 @@
 
 {% block assets %}
     <link rel="stylesheet" href="{% static 'comparativo/css/comparativo.css' %}?v=11">
-    <script src="{% static 'comparativo/js/modales.js' %}?v=9"></script>
+    <script src="{% static 'comparativo/js/modales.js' %}?v=14"></script>
     <link rel="stylesheet" href="{% static 'plantilla_correo/css/plantilla.css' %}?v=4">
-    <script src="{% static 'comparativo/js/correo.js' %}?v=10"></script>
+    <script src="{% static 'comparativo/js/correo.js' %}?v=11"></script>
 {% endblock %}
 
 {% block breadcrumb_item %}
@@ -34,7 +34,8 @@
                 <div class="mt-1"><span class="cmp-chip cmp-chip-ok"><i class="fa-solid fa-file-shield"></i> Póliza vigente: {{ poliza_vigente.aseguradora }} hasta {{ poliza_vigente.fecha_renovacion|date:"d/m/Y" }}</span></div>
             {% else %}
                 {% if aseguradora_actual %}
-                    <div class="mt-1"><span class="cmp-chip cmp-chip-actual" title="{% if aseguradora_actual_manual %}La indicó un asesor al armar el correo{% else %}Lo avisó el portal de la aseguradora al cotizar{% endif %}"><i class="fa-solid fa-shield-halved"></i> Actualmente asegurado con {{ aseguradora_actual }}</span></div>
+                    <div class="mt-1"><span class="cmp-chip cmp-chip-actual" title="{% if aseguradora_actual_manual %}La indicó un asesor{% else %}Lo avisó el portal de la aseguradora al cotizar{% endif %}"><i class="fa-solid fa-shield-halved"></i> Actualmente asegurado con {{ aseguradora_actual }}</span>{% if aseguradora_actual_manual and puede_registrar_valores %}
+                        <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-danger cmp-no-imprimir" id="cmpQuitarActual" data-aseguradora="{{ aseguradora_actual }}" title="Quitar: ya no es la aseguradora actual"><i class="fa-solid fa-xmark"></i></button>{% endif %}</div>
                 {% endif %}
                 {% if poliza_vigente %}
                     {# El portal avisó DESPUÉS que el vehículo está con otra aseguradora: la póliza registrada ya no sería la actual #}
@@ -170,13 +171,13 @@
                                 {% if f.origen == 'bot' %}<span class="cmp-chip cmp-chip-bot"><i class="fa-solid fa-robot"></i> Bot</span>
                                 {% else %}<span class="cmp-chip cmp-chip-manual"><i class="fa-solid fa-hand"></i> Manual</span>{% endif %}
                             </td>
-                            <td class="cmp-fecha">{{ f.fecha|date:"d/m/Y H:i" }}</td>
+                            <td class="cmp-fecha">{{ f.fecha|date:"d/m/Y H:i" }}{% if f.anterior %}<small class="d-block text-warning" title="Es de antes de la última cotización de esta placa: confirma que siga vigente"><i class="fa-solid fa-clock-rotate-left"></i> Cotización anterior</small>{% endif %}</td>
                             {% if puede_registrar_valores %}
                                 <td class="text-center text-nowrap">
                                     {% if f.origen == 'manual' %}
                                         <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill cmp-valor-editar" data-id="{{ f.valor_externo_id }}" data-campo="{{ f.campo }}"
                                                 data-aseguradora="{{ f.aseguradora }}" data-valor="{{ f.valor|floatformat:0 }}" data-bs-toggle="tooltip" title="Corregir el valor de {{ f.aseguradora }}"><i class="fa-solid fa-pen"></i></button>
-                                        <button type="button" class="btn btn-sm btn-outline-danger rounded-pill cmp-valor-eliminar" data-id="{{ f.valor_externo_id }}" data-campo="{{ f.campo }}"{% if f.plan_2 and f.campo == 'valor' and f.valor_2 %} data-aviso="También se quita el valor {{ f.plan_2 }} (van en el mismo registro)."{% endif %}
+                                        <button type="button" class="btn btn-sm btn-outline-danger rounded-pill cmp-valor-eliminar" data-id="{{ f.valor_externo_id }}" data-campo="{{ f.campo }}"
                                                 data-aseguradora="{{ f.aseguradora }}" data-valor="{{ f.valor_fmt }}" data-bs-toggle="tooltip" title="Eliminar el valor de {{ f.aseguradora }}"><i class="fa-solid fa-trash"></i></button>
                                     {% else %}
                                         {# Valor del bot: solo se corrige (descuento anunciado después de cotizar); sigue siendo del bot, con su PDF #}
@@ -225,7 +226,7 @@
                 <span class="cmp-sin-valor-titulo"><i class="fa-solid fa-circle-info"></i> Sin valor para comparar</span>
                 {% for s in sin_valor_otros %}
                     {% if s.actual %}
-                        <span class="cmp-chip cmp-chip-actual" title="Su portal avisó que el vehículo ya está asegurado con ella"><i class="fa-solid fa-shield-halved"></i> <b>{{ s.aseguradora }}</b> · {{ s.motivo }}</span>
+                        <span class="cmp-chip cmp-chip-actual" title="{% if aseguradora_actual_manual and s.aseguradora == aseguradora_actual %}La marcó un asesor{% else %}Su portal avisó que el vehículo ya está asegurado con ella{% endif %}"><i class="fa-solid fa-shield-halved"></i> <b>{{ s.aseguradora }}</b> · {{ s.motivo }}</span>
                     {% else %}
                         <span class="cmp-chip cmp-chip-gris"><b>{{ s.aseguradora }}</b> · {{ s.motivo }}{% if s.manual %} <i class="fa-solid fa-hand" title="Registrado a mano"></i>{% if puede_registrar_valores %}
                             <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-danger cmp-valor-eliminar" data-id="{{ s.valor_externo_id }}"
@@ -313,12 +314,23 @@
                 else { accionValor($b.data('id'), {action: 'editar', valor: r.value, campo: $b.data('campo') || 'valor'}); }
             });
         });
+        $('#cmpQuitarActual').on('click', function () {
+            Swal.fire({
+                icon: 'question', title: '¿Quitar la aseguradora actual?', text: $(this).data('aseguradora') + ' dejará de aparecer como la aseguradora actual de este vehículo.',
+                showCancelButton: true, confirmButtonText: 'Sí, quitar', cancelButtonText: 'Cancelar'
+            }).then(function (r) {
+                if (!r.isConfirmed) { return; }
+                $.ajax({url: '{% url "vehiculo_comparativo_valores" vehiculo.pk %}', type: 'POST', headers: {'X-CSRFToken': csrftoken}, data: {action: 'quitar_actual'}, dataType: 'json'})
+                    .done(function () { location.reload(); })
+                    .fail(function (xhr) { message_error((xhr.responseJSON && xhr.responseJSON.error) || 'No se pudo quitar.'); });
+            });
+        });
         $('.cmp-valor-eliminar').on('click', function () {
             var $b = $(this);
             bootstrap.Tooltip.getOrCreateInstance(this).hide();
             Swal.fire({
                 icon: 'warning', title: '¿Eliminar el valor de ' + $b.data('aseguradora') + '?',
-                html: 'Se quita <b>' + $b.data('valor') + '</b> del comparativo. ' + ($b.data('aviso') ? $('<div>').text($b.data('aviso')).html() + ' ' : '') + 'Puede volver a agregarlo con «Agregar valores».',
+                html: 'Se quita <b>' + $b.data('valor') + '</b> del comparativo. Puede volver a agregarlo con «Agregar valores».',
                 showCancelButton: true, confirmButtonText: 'Sí, eliminar', cancelButtonText: 'Cancelar', confirmButtonColor: '#dc3545'
             }).then(function (r) { if (r.isConfirmed) { accionValor($b.data('id'), {action: 'eliminar', campo: $b.data('campo') || 'valor'}); } });
         });
@@ -330,6 +342,8 @@
         $('#cmpAgregarValores').on('click', function () {
             $('.cmp-placa').text('{{ vehiculo.placa|escapejs }}');
             comparativoModales.faltantes = {{ pendientes_valor_json|safe }};
+            comparativoModales.actualPortal = '{{ aseguradora_actual_portal|escapejs }}';
+            comparativoModales.actualMarcada = '{% if aseguradora_actual_manual %}{{ aseguradora_actual|escapejs }}{% endif %}';
             comparativoModales.abrirValores();
         });
     });

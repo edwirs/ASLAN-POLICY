@@ -334,6 +334,10 @@ AGENTE_PERMITIDO = ('Mapfre', 'La Equidad Seguros', 'Qualitas', 'HDI', 'AXA Colp
 PLACA_CERO_KM = 'TL1234'
 
 
+# `Vehiculo.modelo_fuente` cuando el modelo lo escribió un asesor (services/reenvio): manda sobre cualquier portal.
+FUENTE_ASESOR = 'Asesor'
+
+
 class RegistroErrorMixin:
     """Para los bots: guarda el paso en curso (visible en vivo en la pantalla de
     proceso) y registra los errores clasificados. Requiere self.cotizacion y
@@ -346,7 +350,7 @@ class RegistroErrorMixin:
     # manera: línea de Fasecolda, base propia…) y el modelo cambia el valor asegurado y la prima. Mundial lo valida
     # contra el RUNT con la placa (si está mal, rechaza); La Equidad lo lee por placa. Los demás solo lo completan si
     # el vehículo aún no tiene modelo y nunca pisan el de una fuente de mayor prioridad.
-    PRIORIDAD_MODELO = {'Seguros Mundial': 3, 'La Equidad Seguros': 2}
+    PRIORIDAD_MODELO = {FUENTE_ASESOR: 9, 'Seguros Mundial': 3, 'La Equidad Seguros': 2}
 
     def _prioridad_modelo(self, fuente):
         return self.PRIORIDAD_MODELO.get(fuente, 1) if fuente else 0
@@ -859,8 +863,29 @@ class RegistroErrorMixin:
         """Recuerda cómo estaba el vehículo al arrancar el bot (llamar en __init__)."""
         self._vehiculo_inicial = {c: getattr(self.vehiculo, c) for c in self.CAMPOS_VEHICULO_CAPTURADOS}
 
+    def _exigir_fasecolda(self, codigo_portal):
+        """Si un asesor escribió el código Fasecolda y el portal trae otro, el portal está viendo otro carro: se detiene
+        (sin guardar nada de ese vehículo) para no dar el precio equivocado. Devuelve el código del asesor, o None."""
+        from core.policies.models import Vehiculo  # import local: evita ciclo al cargar el módulo
+        portal = re.sub(r'\D', '', str(codigo_portal or '')).lstrip('0')
+        with schema_context(self.schema_name):
+            confirmado = (Vehiculo.objects.filter(pk=self.vehiculo.pk, fasecolda_manual=True)
+                          .values_list('codigo_fasecolda', flat=True).first() or '')
+        if confirmado and portal and re.sub(r'\D', '', confirmado).lstrip('0') != portal:
+            nombre = self.cotizacion.aseguradora.name
+            raise BotDatosError(
+                f'{nombre} trae el código Fasecolda {codigo_portal} para la placa «{self.vehiculo.placa}», distinto del '
+                f'{confirmado} que escribió el asesor: no se cotizó para no dar el precio de otro vehículo.',
+                accion=f'Revise cuál es el correcto. Si es el del portal, corríjalo con «Completar datos y reenviar»; si es el '
+                       f'suyo, cotice esta placa a mano en el portal de {nombre}.')
+        return confirmado or None
+
     def _guardar_vehiculo_cambios(self):
         """Guarda en la BD solo los campos del vehículo que este bot cambió."""
+        if self.vehiculo.codigo_fasecolda != self._vehiculo_inicial['codigo_fasecolda']:
+            confirmado = self._exigir_fasecolda(self.vehiculo.codigo_fasecolda)
+            if confirmado:  # el mismo código escrito distinto (sin el cero inicial): se deja como lo escribió el asesor
+                self.vehiculo.codigo_fasecolda = self._vehiculo_inicial['codigo_fasecolda'] = confirmado
         cambiados = [c for c in self.CAMPOS_VEHICULO_CAPTURADOS
                      if getattr(self.vehiculo, c) != self._vehiculo_inicial[c]]
         if not cambiados:

@@ -7,6 +7,7 @@ from core.policies.views.solicitud.views import (
     iniciar_cotizacion,
     proceso_vehiculo,
     reactivar_placa,
+    completar_y_reenviar,
     reintentar_cotizacion,
     verificar_cotizacion,
 )
@@ -42,6 +43,7 @@ urlpatterns = [
     path('solicitud/cotizar/estado/', estado_cotizaciones, name='solicitud_estado_cotizaciones'),
     path('solicitud/cotizar/verificacion/', verificar_cotizacion, name='solicitud_verificar_cotizacion'),
     path('solicitud/cotizar/reintentar/', reintentar_cotizacion, name='solicitud_reintentar_cotizacion'),
+    path('solicitud/<int:pk>/completar-y-reenviar/', completar_y_reenviar, name='solicitud_completar_y_reenviar'),
     path('solicitud/reactivar-placa/', reactivar_placa, name='solicitud_reactivar_placa'),
     path('aseguradoras/', AseguradoraListView.as_view(), name='aseguradora_list'),
     path('agente-oficina/', AgenteOficinaView.as_view(), name='agente_oficina'),

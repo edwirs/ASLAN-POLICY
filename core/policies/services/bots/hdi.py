@@ -492,14 +492,25 @@ class HdiBot(RegistroErrorMixin):
         cot.wait_for_timeout(2500)
         sin_ceros = codigo.lstrip('0')
         resultados = cot.locator('ul li').filter(has_text=re.compile(re.escape(sin_ceros)))
+        # Un usado: el mismo código sirve para varios años y el buscador de HDI es por «marca, modelo y/o código».
+        modelo = None if self.vehiculo.es_cero_km else self._modelo_vigente()
         try:
-            resultados.first.click(timeout=10000)
+            resultados.first.wait_for(timeout=10000)
+            del_modelo = resultados.filter(has_text=re.compile(rf'(?<!\d){modelo}(?!\d)')) if modelo else resultados
+            (del_modelo if del_modelo.count() else resultados).first.click(timeout=10000)
         except PlaywrightTimeoutError:
             raise BotDatosError(
                 f'HDI no encontró ningún vehículo con el código Fasecolda «{codigo}».',
                 accion='Verifique el código Fasecolda del vehículo en la solicitud y reenvíe a HDI.',
             )
         cot.wait_for_timeout(1500)
+        traido = re.sub(r'\D', '', self._leer(cot, 'vehicleModel') or '')
+        if modelo and traido and traido != str(modelo):
+            raise BotDatosError(
+                f'HDI trajo el modelo {traido} para el código Fasecolda «{codigo}», y el vehículo es {modelo}: no se cotizó '
+                'para no dar el precio de otro año.',
+                accion='Revise el modelo y el código Fasecolda. Si están bien, cotice esta placa a mano en el portal de HDI.',
+            )
 
     def _leer(self, cot, nombre):
         try:

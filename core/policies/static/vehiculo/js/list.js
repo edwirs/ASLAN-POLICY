@@ -203,7 +203,7 @@ var procesoVista = {
             if (!data.cotizaciones.length) {
                 $('#procesoContenido').html('<div class="alert alert-secondary">Esta solicitud aún no se ha enviado a ninguna aseguradora.</div>');
             } else {
-                ProcesoCotizacion.render($('#procesoContenido').addClass('pc-lista'), data.cotizaciones);
+                ProcesoCotizacion.render($('#procesoContenido').addClass('pc-lista'), data.cotizaciones, data.reenvio);
             }
             if (data.en_curso && $('#modalProceso').hasClass('show')) {
                 self.poll = setTimeout(function () { self.refrescar(); }, 3000);
@@ -280,6 +280,8 @@ $(function () {
     // «Realizar comparativo»: primero pregunta si se agregan valores de aseguradoras sin bot.
     $('#data').on('click', '.btn-comparativo', function () {
         var fila = $('#data').DataTable().row($(this).closest('tr')).data() || {};
+        comparativoModales.actualPortal = fila.aseguradora_avisada || '';
+        comparativoModales.actualMarcada = fila.aseguradora_marcada || '';
         comparativoModales.abrirPregunta($(this).data('id'), $(this).data('placa'), fila.externas_faltantes,
             $('#vehiculoPermisos').data('registrar') === 1, fila.valor_manual_ids, fila.soat_valor, fila.soat_vencimiento,
             fila.inicio_vigencia, fila.inicio_automatico);
@@ -308,7 +310,7 @@ $(function () {
     });
 
     // Valor cotizado a mano desde «Ver proceso»: se refresca la tarjeta (y el listado al cerrar).
-    $(document).on('valorManual:guardado', function () { procesoVista.refrescar(); });
+    $(document).on('valorManual:guardado reenvioTotal:enviado', function () { procesoVista.refrescar(); });
 
     // Al cerrar el modal se detiene el seguimiento y se actualiza el listado.
     $('#modalProceso').on('hidden.bs.modal', function () {

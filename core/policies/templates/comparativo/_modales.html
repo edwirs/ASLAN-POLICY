@@ -92,7 +92,8 @@
 <div class="modal fade" id="modalValores" tabindex="-1" aria-labelledby="modalValoresLabel" aria-hidden="true"
      data-guardar-url="{{ guardar_url|default:'' }}" data-comparativo-url="{{ comparativo_url|default:'' }}"
      data-guardar-url-plantilla="{{ guardar_url_plantilla|default:'' }}" data-comparativo-url-plantilla="{{ comparativo_url_plantilla|default:'' }}">
-    <div class="modal-dialog modal-lg modal-dialog-centered">
+    {# scrollable: con muchas filas se desplaza solo la lista; el título y los botones quedan siempre a la vista #}
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
                 <h5 class="modal-title" id="modalValoresLabel"><i class="fa-solid fa-hand-holding-dollar"></i> Valores manuales de aseguradoras <b class="cmp-placa"></b></h5>
@@ -100,13 +101,14 @@
             </div>
             <div class="modal-body">
                 {% if aseguradoras_manual %}
-                    <p class="text-muted">Elige la aseguradora e indica el valor final que te entregaron o que cotizaste a mano. Si la aseguradora no dio cotización, marca «Sin condiciones». Para Seguros del Estado (Elite e Integral) y AXA Colpatria (Plus y VIP) van dos valores; el segundo es opcional. Si ya había uno para esa aseguradora, el nuevo lo reemplaza en el comparativo.</p>
+                    <p class="text-muted">Elige la aseguradora e indica el valor final que te entregaron o que cotizaste a mano. Si la aseguradora no dio cotización, marca «Sin condiciones». Si el vehículo ya tiene póliza con ella, marca «Aseguradora actual»: no lleva valor. Para Seguros del Estado (Elite e Integral) y AXA Colpatria (Plus y VIP) puedes escribir uno de los dos valores o los dos. Si ya había un valor para esa aseguradora, lo nuevo lo reemplaza en el comparativo.</p>
+                    {# El portal ya dijo con quién está asegurado, o ya la marcó un asesor: la casilla «Aseguradora actual» queda bloqueada #}
+                    <div class="alert alert-info py-2 small mb-3" id="cmpActualPortal" hidden></div>
                     <div class="cmp-pendientes" id="cmpPendientes" hidden></div>
                     <div id="cmpFilas"></div>
-                    <button type="button" class="btn btn-sm btn-outline-primary rounded-pill mt-2" id="cmpOtra"><i class="fa-solid fa-plus"></i> Agregar otra</button>
                     <template id="cmpPlantilla">
                         <div class="row g-2 align-items-center cmp-fila mb-2">
-                            <div class="col-md-5">
+                            <div class="col-md-4">
                                 <select class="form-select cmp-aseguradora">
                                     <option value="">Seleccione la aseguradora…</option>
                                     {% for a, con_bot, planes in aseguradoras_manual %}<option value="{{ a.pk }}"{% if planes %} data-planes="{{ planes }}"{% endif %}>{{ a.name }}{% if con_bot %} (cotizada a mano: el bot no pudo){% endif %}</option>{% endfor %}
@@ -119,21 +121,25 @@
                                     <input type="text" inputmode="numeric" autocomplete="off" class="form-control cmp-valor" placeholder="Valor final">
                                 </div>
                             </div>
-                            <div class="col-md-2">
+                            <div class="col-md-3 text-nowrap">
                                 <label class="form-check mb-0" title="La aseguradora no dio cotización: no tiene condiciones para este vehículo">
                                     <input class="form-check-input cmp-sin-cond" type="checkbox">
                                     <span class="form-check-label small">Sin condiciones</span>
+                                </label>
+                                <label class="form-check mb-0 cmp-actual-caja" title="El vehículo ya tiene póliza con esta aseguradora: no se registra valor">
+                                    <input class="form-check-input cmp-es-actual" type="checkbox">
+                                    <span class="form-check-label small">Aseguradora actual</span>
                                 </label>
                             </div>
                             <div class="col-md-1 text-end">
                                 <button type="button" class="btn btn-sm btn-outline-danger rounded-circle cmp-quitar" title="Quitar"><i class="fa-solid fa-trash"></i></button>
                             </div>
-                            {# Segundo plan (Seguros del Estado Integral, AXA Colpatria VIP): solo se ve si la aseguradora elegida tiene dos planes #}
-                            <div class="col-md-4 offset-md-5 cmp-valor-2" hidden>
+                            {# Segundo plan (Seguros del Estado Integral, AXA Colpatria VIP): solo se ve si la aseguradora elegida tiene dos planes; basta uno de los dos #}
+                            <div class="col-md-4 offset-md-4 cmp-valor-2" hidden>
                                 <div class="input-group">
                                     <span class="input-group-text">$</span>
                                     <span class="input-group-text cmp-plan-2"></span>
-                                    <input type="text" inputmode="numeric" autocomplete="off" class="form-control cmp-valor cmp-valor2" placeholder="Opcional">
+                                    <input type="text" inputmode="numeric" autocomplete="off" class="form-control cmp-valor cmp-valor2">
                                 </div>
                             </div>
                         </div>
@@ -143,6 +149,9 @@
                 {% endif %}
             </div>
             <div class="modal-footer">
+                {% if aseguradoras_manual %}
+                    <button type="button" class="btn btn-outline-primary rounded-pill me-auto" id="cmpOtra"><i class="fa-solid fa-plus"></i> Agregar otra</button>
+                {% endif %}
                 <button type="button" class="btn btn-secondary rounded-pill" data-bs-dismiss="modal"><i class="fa-solid fa-xmark"></i> Cancelar</button>
                 {% if aseguradoras_manual %}
                     <button type="button" class="btn btn-primary rounded-pill" id="cmpAceptar"><i class="fa-solid fa-check"></i> Aceptar</button>
